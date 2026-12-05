@@ -1,0 +1,65 @@
+name: Publish sql-pipe 0.27.1-2 to AUR
+on:
+  push:
+    branches: [packaging/aur-sql-pipe-0.27.1-2]
+    paths: ['.github/workflows/aur-sql-pipe-0.27.1-2.yml']
+permissions: {}
+concurrency: aur-sql-pipe-0-27-1-2
+jobs:
+  publish:
+    if: github.repository == 'vmvarela/sql-pipe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Write the packaging-only hotfix
+        run: |
+          cat > PKGBUILD <<'PKGEOF'
+          # Maintainer: vmvarela <vmvarela@gmail.com>
+          pkgname=sql-pipe
+          pkgver=0.27.1
+          pkgrel=2
+          pkgdesc="Read CSV via stdin, run SQL, emit CSV via stdout"
+          arch=('x86_64' 'aarch64')
+          url="https://github.com/vmvarela/sql-pipe"
+          license=('MIT')
+          provides=("${pkgname}")
+          conflicts=("${pkgname}")
+          
+          source=("${pkgname}-${pkgver}.LICENSE::https://raw.githubusercontent.com/vmvarela/sql-pipe/v${pkgver}/LICENSE")
+          sha256sums=('aa0a1ee0bc207810098f0c95dce3cd21e47dca12b9fbd642ddfaff418b199faf')
+          
+          source_x86_64=("${pkgname}-${pkgver}-x86_64::https://github.com/vmvarela/sql-pipe/releases/download/v${pkgver}/sql-pipe-x86_64-linux")
+          sha256sums_x86_64=('6a230bbdf1e5ba8cd524eb90a474b6d5f7c6cb9509268744e16ef3578a8fe87d')
+          
+          source_aarch64=("${pkgname}-${pkgver}-aarch64::https://github.com/vmvarela/sql-pipe/releases/download/v${pkgver}/sql-pipe-aarch64-linux")
+          sha256sums_aarch64=('60dd0e5e48331cbe47049491f2733cd6ebaedc306365e3eb0a7470c8cdeeeb50')
+          
+          package() {
+              install -Dm755 "${pkgname}-${pkgver}-${CARCH}" "${pkgdir}/usr/bin/${pkgname}"
+              install -Dm644 "${pkgname}-${pkgver}.LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+          }
+          PKGEOF
+          bash -n PKGBUILD
+      - name: Validate and publish to AUR
+        uses: KSXGitHub/github-actions-deploy-aur@084b0d9b15415bf9cdb65d44dad1efe37a354050 # v4.2.0
+        with:
+          pkgname: sql-pipe
+          pkgbuild: ./PKGBUILD
+          commit_username: vmvarela
+          commit_email: vmvarela@gmail.com
+          ssh_private_key: ${{ secrets.PACKAGE_SSH_KEY }}
+          commit_message: "Fix cached LICENSE for sql-pipe 0.27.1-2"
+          post_process: |
+            git show HEAD:.SRCINFO > "$HOME/sql-pipe-before.srcinfo"
+            test "$(awk '$1 == "pkgver" {print $3}' "$HOME/sql-pipe-before.srcinfo")" = 0.27.1
+            test "$(awk '$1 == "pkgrel" {print $3}' "$HOME/sql-pipe-before.srcinfo")" = 1
+            test "$(awk '$1 == "pkgver" {print $3}' .SRCINFO)" = 0.27.1
+            test "$(awk '$1 == "pkgrel" {print $3}' .SRCINFO)" = 2
+            export SRCDEST="$PWD"
+            curl --fail --silent --show-error --location https://raw.githubusercontent.com/vmvarela/sql-pipe/v0.27.0/LICENSE -o LICENSE
+            printf '%s  %s\n' 3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04 LICENSE | sha256sum --check
+            makepkg --verifysource
+            test -f sql-pipe-0.27.1.LICENSE
+            makepkg --noconfirm --clean --cleanbuild --nodeps
+            bsdtar -xOf sql-pipe-0.27.1-2-x86_64.pkg.tar.zst usr/share/licenses/sql-pipe/LICENSE | cmp - sql-pipe-0.27.1.LICENSE
+            rm -- LICENSE
