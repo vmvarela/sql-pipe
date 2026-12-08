@@ -74,6 +74,16 @@ pub const OutputFormat = enum {
         if (std.mem.eql(u8, s, "md")) return .markdown;
         return std.meta.stringToEnum(OutputFormat, s) orelse error.InvalidOutputFormat;
     }
+
+    /// Detect output format from file extension.
+    /// Returns null for unrecognized or missing extensions (caller falls back to csv).
+    pub fn fromExtension(filename: []const u8) ?OutputFormat {
+        const ext = std.fs.path.extension(filename);
+        if (ext.len == 0) return null;
+        const ext_no_dot = ext[1..]; // skip the leading '.'
+        if (std.mem.eql(u8, ext_no_dot, "md")) return .markdown;
+        return std.meta.stringToEnum(OutputFormat, ext_no_dot);
+    }
 };
 
 // ─── Write options ──────────────────────────────────────
@@ -411,4 +421,28 @@ fn writeHtmlRow(
         try writer.writeAll("</td>");
     }
     try writer.writeAll("</tr>\n");
+}
+
+// ─── Tests ─────────────────────────────────────────────
+
+test "OutputFormat.fromExtension maps known extensions" {
+    const cases = [_]struct { []const u8, OutputFormat }{
+        .{ "r.csv", .csv },
+        .{ "r.tsv", .tsv },
+        .{ "r.json", .json },
+        .{ "r.ndjson", .ndjson },
+        .{ "r.xml", .xml },
+        .{ "r.md", .markdown },
+        .{ "r.html", .html },
+        .{ "r.sql", .sql },
+    };
+    for (cases) |case| {
+        try std.testing.expect(OutputFormat.fromExtension(case[0]) == case[1]);
+    }
+}
+
+test "OutputFormat.fromExtension returns null for unknown or missing extension" {
+    try std.testing.expect(OutputFormat.fromExtension("r.txt") == null);
+    try std.testing.expect(OutputFormat.fromExtension("r") == null);
+    try std.testing.expect(OutputFormat.fromExtension("") == null);
 }

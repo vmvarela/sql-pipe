@@ -616,6 +616,17 @@ pub fn build(b: *std.Build) void {
     test_output_bad_path.step.dependOn(b.getInstallStep());
     test_step.dependOn(&test_output_bad_path.step);
 
+    // Integration test: --output infers the output format from the file extension
+    const test_output_ext_infer = b.addSystemCommand(&.{
+        "bash", "-c",
+        \\d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT
+        \\printf 'name,age\nAlice,30\n' | ./zig-out/bin/sql-pipe --output "$d/r.json" 'SELECT * FROM t' && grep -q '"name":"Alice"' "$d/r.json" &&
+        \\printf 'name,age\nAlice,30\n' | ./zig-out/bin/sql-pipe -O tsv --output "$d/o.json" 'SELECT * FROM t' && diff "$d/o.json" <(printf 'Alice\t30\n') &&
+        \\printf 'name,age\nAlice,30\n' | ./zig-out/bin/sql-pipe --output "$d/r.txt" 'SELECT * FROM t' && diff "$d/r.txt" <(printf 'Alice,30\n')
+    });
+    test_output_ext_infer.step.dependOn(b.getInstallStep());
+    test_step.dependOn(&test_output_ext_infer.step);
+
     // ─── JSON / NDJSON input/output integration tests ────────────────────────
 
     // Integration test 48: JSON array input → CSV output
@@ -3014,6 +3025,18 @@ pub fn build(b: *std.Build) void {
     }
     const run_loader_unit_tests = b.addRunArtifact(loader_unit_tests);
     unit_test_step.dependOn(&run_loader_unit_tests.step);
+
+    // Unit tests for format detection (src/format.zig) — OutputFormat.fromExtension
+    const format_unit_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/format.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const run_format_unit_tests = b.addRunArtifact(format_unit_tests);
+    unit_test_step.dependOn(&run_format_unit_tests.step);
+    test_step.dependOn(&run_format_unit_tests.step);
 
     // Unit tests for the Parquet loader (src/parquet.zig) — decimalToText sign handling
     const parquet_unit_tests = b.addTest(.{
