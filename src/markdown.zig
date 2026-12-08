@@ -1,11 +1,7 @@
 //! Markdown table output format.
 //!
-//! Uses two-pass streaming: first pass computes column widths and detects
-//! numeric columns directly from SQLite column data without copying strings;
-//! second pass prints header, separator, and all rows while reading directly
-//! from SQLite.
-//!
-//! Memory is O(cols) — rows are never buffered in memory.
+//! Read-only statements stream twice using O(cols) memory. Writable statements
+//! run once and retain their result rows until column widths are known.
 
 const std = @import("std");
 const c = @import("c");
@@ -31,10 +27,16 @@ pub fn writeMarkdown(
     const a = arena.allocator();
 
     const default_null_text = null_value orelse "";
-    const default_null_width = visual.visualWidth(default_null_text);
-
+    const writable = c.sqlite3_stmt_readonly(stmt) == 0;
     const ncols: usize = @intCast(col_count);
-    if (ncols == 0) return;
+    if (ncols == 0) {
+        if (writable) {
+            var rc = c.sqlite3_step(stmt);
+            while (rc == c.SQLITE_ROW) rc = c.sqlite3_step(stmt);
+            if (rc != c.SQLITE_DONE) return error.StepFailed;
+        }
+        return;
+    }
 
     // 1. Collect column names (duped for safety)
     const col_names = try a.alloc([]const u8, ncols);
@@ -52,26 +54,24 @@ pub fn writeMarkdown(
     const has_value = try a.alloc(bool, ncols);
     @memset(has_value, false);
 
+    var rows: std.ArrayList([]const []const u8) = .empty;
     var rc = c.sqlite3_step(stmt);
     while (rc == c.SQLITE_ROW) {
+        const row = if (writable) try a.alloc([]const u8, ncols) else null;
         for (0..ncols) |i| {
             const idx: c_int = @intCast(i);
             const col_type = c.sqlite3_column_type(stmt, idx);
-            if (col_type == c.SQLITE_NULL) {
-                if (default_null_width > widths[i]) widths[i] = default_null_width;
-            } else {
+            const text = if (col_type == c.SQLITE_NULL) default_null_text else blk: {
                 has_value[i] = true;
                 if (col_type != c.SQLITE_INTEGER and col_type != c.SQLITE_FLOAT) {
                     numeric[i] = false;
                 }
-                const ptr = c.sqlite3_column_text(stmt, idx);
-                if (ptr != null) {
-                    const s = std.mem.span(@as([*:0]const u8, @ptrCast(ptr)));
-                    const vw = visual.visualWidth(s);
-                    if (vw > widths[i]) widths[i] = vw;
-                }
-            }
+                break :blk sqlite_mod.columnText(stmt, idx) orelse return error.OutOfMemory;
+            };
+            widths[i] = @max(widths[i], visual.visualWidth(text));
+            if (row) |cells| cells[i] = try a.dupe(u8, text);
         }
+        if (row) |cells| try rows.append(a, cells);
         rc = c.sqlite3_step(stmt);
     }
     if (rc != c.SQLITE_DONE) return error.StepFailed;
@@ -82,18 +82,19 @@ pub fn writeMarkdown(
         numeric[i] = numeric[i] and has_value[i];
     }
 
-    // 3. Reset statement for second pass
-    _ = c.sqlite3_reset(stmt);
-
-    // 4. Pass 2: Print the markdown table
-    // Header row: | col1 | col2 |
-    try writeRow(writer, col_names, widths, false);
-    // Separator: |------|------|
+    if (!writable and c.sqlite3_reset(stmt) != c.SQLITE_OK) return error.StepFailed;
+    try writeRow(writer, col_names, widths, null);
     try writeSeparator(writer, widths, numeric);
-    // Data rows: | val1 | val2 |
+    if (writable) {
+        for (rows.items) |row| try writeRow(writer, row, widths, numeric);
+        return;
+    }
+
+    const row = try a.alloc([]const u8, ncols);
     rc = c.sqlite3_step(stmt);
     while (rc == c.SQLITE_ROW) {
-        try writeDataRow(writer, stmt, widths, numeric, null_value);
+        for (row, 0..) |*cell, i| cell.* = sqlite_mod.columnText(stmt, @intCast(i)) orelse default_null_text;
+        try writeRow(writer, row, widths, numeric);
         rc = c.sqlite3_step(stmt);
     }
     if (rc != c.SQLITE_DONE) return error.StepFailed;
@@ -105,7 +106,7 @@ fn writeRow(
     writer: *std.Io.Writer,
     values: []const []const u8,
     widths: []const usize,
-    right_align: bool,
+    numeric: ?[]const bool,
 ) error{WriteFailed}!void {
     try writer.writeByte('|');
     for (values, 0..) |val, i| {
@@ -113,7 +114,7 @@ fn writeRow(
         const w = widths[i];
         const vw = visual.visualWidth(val);
         const padding = w - vw;
-        if (right_align) {
+        if (numeric != null and numeric.?[i]) {
             try visual.writeSpaces(writer, padding);
             try writer.writeAll(val);
         } else {
@@ -144,51 +145,16 @@ fn writeSeparator(
     try writer.writeByte('\n');
 }
 
-/// Write a single data row directly from SQLite statement (no buffering).
-fn writeDataRow(
-    writer: *std.Io.Writer,
-    stmt: *c.sqlite3_stmt,
-    widths: []const usize,
-    numeric: []const bool,
-    null_value: ?[]const u8,
-) error{WriteFailed}!void {
-    try writer.writeByte('|');
-    for (0..widths.len) |i| {
-        const idx: c_int = @intCast(i);
-        try writer.writeByte(' ');
-        const w = widths[i];
-
-        if (c.sqlite3_column_type(stmt, idx) == c.SQLITE_NULL) {
-            const null_text = null_value orelse "";
-            const nw = visual.visualWidth(null_text);
-            if (numeric[i]) {
-                try visual.writeSpaces(writer, w - nw);
-                try writer.writeAll(null_text);
-            } else {
-                try writer.writeAll(null_text);
-                try visual.writeSpaces(writer, w - nw);
-            }
-        } else {
-            if (sqlite_mod.columnText(stmt, idx)) |val| {
-                const vw = visual.visualWidth(val);
-                const padding = w - vw;
-                if (numeric[i] and val.len > 0) {
-                    try visual.writeSpaces(writer, padding);
-                    try writer.writeAll(val);
-                } else {
-                    try writer.writeAll(val);
-                    try visual.writeSpaces(writer, padding);
-                }
-            } else {
-                try visual.writeSpaces(writer, w);
-            }
-        }
-        try writer.writeByte(' ');
-        try writer.writeByte('|');
-    }
-    try writer.writeByte('\n');
-}
-
-test "writeMarkdown parameter order" {
-    try std.testing.expect(true);
+test "Markdown retains all RETURNING rows from a single write" {
+    var db: ?*c.sqlite3 = null;
+    try std.testing.expectEqual(c.SQLITE_OK, c.sqlite3_open(":memory:", &db));
+    defer _ = c.sqlite3_close(db);
+    try std.testing.expectEqual(c.SQLITE_OK, c.sqlite3_exec(db, "CREATE TABLE q(x UNIQUE)", null, null, null));
+    var stmt: ?*c.sqlite3_stmt = null;
+    try std.testing.expectEqual(c.SQLITE_OK, c.sqlite3_prepare_v2(db, "INSERT INTO q VALUES (1),(22),(NULL) RETURNING x", -1, &stmt, null));
+    defer _ = c.sqlite3_finalize(stmt);
+    var out = std.Io.Writer.Allocating.init(std.testing.allocator);
+    defer out.deinit();
+    try writeMarkdown(std.testing.allocator, stmt.?, 1, "NA", &out.writer);
+    try std.testing.expectEqualStrings("| x  |\n| -- |\n|  1 |\n| 22 |\n| NA |\n", out.written());
 }
