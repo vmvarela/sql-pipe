@@ -1,10 +1,9 @@
 //! Pretty-printed table output with box-drawing characters.
 //!
-//! Uses two-pass streaming: first pass computes column widths and detects
-//! numeric columns directly from SQLite column data without copying strings;
-//! second pass prints header and all rows while reading directly from SQLite.
+//! Read-only queries use two-pass streaming. Writable statements execute once
+//! and buffer their returned rows for aligned output.
 //!
-//! Memory is O(cols) — rows are never buffered in memory.
+//! Memory is O(cols) for read-only queries and O(result size) for writes.
 //!
 //! Used when stdout is a TTY (auto-detected) or when --table is passed.
 
@@ -26,13 +25,19 @@ pub fn writeTable(
     col_count: c_int,
     null_value: ?[]const u8,
     writer: *std.Io.Writer,
-) (std.mem.Allocator.Error || error{WriteFailed, StepFailed})!void {
+) (std.mem.Allocator.Error || error{ WriteFailed, StepFailed })!void {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
 
     const ncols: usize = @intCast(col_count);
-    if (ncols == 0) return;
+    const writable = c.sqlite3_stmt_readonly(stmt) == 0;
+    if (ncols == 0) {
+        var rc = c.sqlite3_step(stmt);
+        while (rc == c.SQLITE_ROW) rc = c.sqlite3_step(stmt);
+        if (rc != c.SQLITE_DONE) return error.StepFailed;
+        return;
+    }
 
     // 1. Collect column names (duped for safety)
     const col_names = try a.alloc([]const u8, ncols);
@@ -54,14 +59,17 @@ pub fn writeTable(
 
     const default_null_text = null_value orelse "NULL";
     const default_null_width = visual.visualWidth(default_null_text);
+    var rows: std.ArrayList([]?[]const u8) = .empty;
 
     var rc = c.sqlite3_step(stmt);
     while (rc == c.SQLITE_ROW) {
+        const row = if (writable) try a.alloc(?[]const u8, ncols) else null;
         for (0..ncols) |i| {
             const idx: c_int = @intCast(i);
             const col_type = c.sqlite3_column_type(stmt, idx);
             if (col_type == c.SQLITE_NULL) {
                 if (default_null_width > widths[i]) widths[i] = default_null_width;
+                if (row) |cells| cells[i] = null;
             } else {
                 has_value[i] = true;
                 if (col_type != c.SQLITE_INTEGER and col_type != c.SQLITE_FLOAT) {
@@ -72,12 +80,15 @@ pub fn writeTable(
                     const s = std.mem.span(@as([*:0]const u8, @ptrCast(ptr)));
                     const vw = visual.visualWidth(s);
                     if (vw > widths[i]) widths[i] = vw;
+                    if (row) |cells| cells[i] = try a.dupe(u8, s);
                 } else {
                     // Non-NULL type but null text pointer (shouldn't happen, but handle gracefully)
                     // Treat as empty string
+                    if (row) |cells| cells[i] = "";
                 }
             }
         }
+        if (row) |cells| try rows.append(a, cells);
         rc = c.sqlite3_step(stmt);
     }
     if (rc != c.SQLITE_DONE) return error.StepFailed;
@@ -90,8 +101,8 @@ pub fn writeTable(
         numeric[i] = numeric[i] and has_value[i];
     }
 
-    // 3. Reset statement for second pass
-    _ = c.sqlite3_reset(stmt);
+    // 3. Reset only read-only statements for the second pass.
+    if (!writable) _ = c.sqlite3_reset(stmt);
 
     // 4. Pass 2: Print the table
     // Top border: ┌─────────┬───────────┐
@@ -104,12 +115,18 @@ pub fn writeTable(
     try writeBorder(writer, widths, .middle);
 
     // Data rows: │ AMER    │ 203100.75 │
-    rc = c.sqlite3_step(stmt);
-    while (rc == c.SQLITE_ROW) {
-        try writeDataRow(writer, stmt, widths, numeric, null_value);
+    if (writable) {
+        for (rows.items) |row| {
+            try writeBufferedRow(writer, row, widths, numeric, null_value);
+        }
+    } else {
         rc = c.sqlite3_step(stmt);
+        while (rc == c.SQLITE_ROW) {
+            try writeDataRow(writer, stmt, widths, numeric, null_value);
+            rc = c.sqlite3_step(stmt);
+        }
+        if (rc != c.SQLITE_DONE) return error.StepFailed;
     }
-    if (rc != c.SQLITE_DONE) return error.StepFailed;
 
     // Bottom border: └─────────┴───────────┘
     try writeBorder(writer, widths, .bottom);
@@ -182,40 +199,48 @@ fn writeDataRow(
     try writer.writeAll("│");
     for (0..widths.len) |i| {
         const idx: c_int = @intCast(i);
-        try writer.writeByte(' ');
-        const w = widths[i];
-
-        if (c.sqlite3_column_type(stmt, idx) == c.SQLITE_NULL) {
-            // Show null_value distinct from empty string
-            const null_text = null_value orelse "NULL";
-            const nw = visual.visualWidth(null_text);
-            if (numeric[i]) {
-                try visual.writeSpaces(writer, w - nw);
-                try writer.writeAll(null_text);
-            } else {
-                try writer.writeAll(null_text);
-                try visual.writeSpaces(writer, w - nw);
-            }
-        } else {
-            if (sqlite_mod.columnText(stmt, idx)) |val| {
-                const vw = visual.visualWidth(val);
-                const padding = w - vw;
-                if (numeric[i] and val.len > 0) {
-                    try visual.writeSpaces(writer, padding);
-                    try writer.writeAll(val);
-                } else {
-                    try writer.writeAll(val);
-                    try visual.writeSpaces(writer, padding);
-                }
-            } else {
-                // Shouldn't happen for non-NULL types, but handle empty
-                try visual.writeSpaces(writer, w);
-            }
-        }
-        try writer.writeByte(' ');
-        try writer.writeAll("│");
+        const value = if (c.sqlite3_column_type(stmt, idx) == c.SQLITE_NULL)
+            null
+        else
+            sqlite_mod.columnText(stmt, idx) orelse "";
+        try writeCell(writer, value, widths[i], numeric[i], null_value);
     }
     try writer.writeByte('\n');
+}
+
+fn writeBufferedRow(
+    writer: *std.Io.Writer,
+    row: []const ?[]const u8,
+    widths: []const usize,
+    numeric: []const bool,
+    null_value: ?[]const u8,
+) error{WriteFailed}!void {
+    try writer.writeAll("│");
+    for (row, 0..) |value, i| {
+        try writeCell(writer, value, widths[i], numeric[i], null_value);
+    }
+    try writer.writeByte('\n');
+}
+
+fn writeCell(
+    writer: *std.Io.Writer,
+    value: ?[]const u8,
+    width: usize,
+    numeric: bool,
+    null_value: ?[]const u8,
+) error{WriteFailed}!void {
+    try writer.writeByte(' ');
+    const text = value orelse null_value orelse "NULL";
+    const padding = width - visual.visualWidth(text);
+    if (numeric and (value == null or text.len > 0)) {
+        try visual.writeSpaces(writer, padding);
+        try writer.writeAll(text);
+    } else {
+        try writer.writeAll(text);
+        try visual.writeSpaces(writer, padding);
+    }
+    try writer.writeByte(' ');
+    try writer.writeAll("│");
 }
 
 /// Check if a string represents a numeric value (integer or floating-point).
