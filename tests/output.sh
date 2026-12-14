@@ -7,9 +7,9 @@ run_case() {
     shift
     script=$(cat)
     if (($#)); then
-        bash -c "$script" "$@" || status=$?
+        bash -c "$script" "$@" </dev/null || status=$?
     else
-        bash -c "$script" || status=$?
+        bash -c "$script" </dev/null || status=$?
     fi
     if ((status)); then
         printf "FAIL: %s (exit %d)\n" "$name" "$status" >&2
@@ -33,7 +33,7 @@ run_table_writes() {
         else
             local command
             printf -v command '%q ' "$@"
-            script -q -c "$command" /dev/null 2>&1
+            script -q -e -c "$command" /dev/null 2>&1
         fi
     }
 
