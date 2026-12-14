@@ -616,6 +616,32 @@ pub fn build(b: *std.Build) void {
     test_output_bad_path.step.dependOn(b.getInstallStep());
     test_step.dependOn(&test_output_bad_path.step);
 
+    // Integration test: --output infers the output format from the file extension
+    const test_output_ext_infer = b.addSystemCommand(&.{
+        "bash", "-c",
+        \\d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT
+        \\printf 'name,age\nAlice,30\n' | ./zig-out/bin/sql-pipe --output "$d/r.json" 'SELECT * FROM t' && diff "$d/r.json" <(printf '[{"name":"Alice","age":30}]\n') &&
+        \\printf 'name,age\nAlice,30\n' | ./zig-out/bin/sql-pipe -O tsv --output "$d/t.json" 'SELECT * FROM t' && diff "$d/t.json" <(printf 'Alice\t30\n') &&
+        \\printf 'name,age\nAlice,30\n' | ./zig-out/bin/sql-pipe --output "$d/o.json" --output-format=tsv 'SELECT * FROM t' && diff "$d/o.json" <(printf 'Alice\t30\n') &&
+        \\printf 'name,age\nAlice,30\n' | ./zig-out/bin/sql-pipe --output "$d/r.txt" 'SELECT * FROM t' && diff "$d/r.txt" <(printf 'Alice,30\n')
+    });
+    test_output_ext_infer.step.dependOn(b.getInstallStep());
+    test_step.dependOn(&test_output_ext_infer.step);
+
+    const test_markdown_writes = b.addSystemCommand(&.{
+        "bash", "-ec",
+        \\d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+        \\sql() { ./zig-out/bin/sql-pipe --no-stdin --save "$d/q.db" "$@"; }
+        \\sql --output "$d/x.md" 'CREATE TABLE q(x INTEGER)'
+        \\test ! -s "$d/x.md"
+        \\test "$(sql "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='q'")" = 1
+        \\sql --output "$d/x.md" 'INSERT INTO q VALUES (7) RETURNING x'
+        \\diff "$d/x.md" <(printf '| x |\n| - |\n| 7 |\n')
+        \\test "$(sql 'SELECT count(*) FROM q')" = 1
+    });
+    test_markdown_writes.step.dependOn(b.getInstallStep());
+    test_step.dependOn(&test_markdown_writes.step);
+
     // ─── JSON / NDJSON input/output integration tests ────────────────────────
 
     // Integration test 48: JSON array input → CSV output
@@ -3014,6 +3040,39 @@ pub fn build(b: *std.Build) void {
     }
     const run_loader_unit_tests = b.addRunArtifact(loader_unit_tests);
     unit_test_step.dependOn(&run_loader_unit_tests.step);
+
+    // Unit tests for format detection (src/format.zig) — OutputFormat.fromExtension
+    const format_unit_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/format.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const run_format_unit_tests = b.addRunArtifact(format_unit_tests);
+    unit_test_step.dependOn(&run_format_unit_tests.step);
+    test_step.dependOn(&run_format_unit_tests.step);
+
+    const markdown_unit_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/markdown.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    markdown_unit_tests.root_module.addImport("c", translate_c.createModule());
+    if (bundle_sqlite) {
+        markdown_unit_tests.root_module.addCSourceFile(.{
+            .file = b.path("lib/sqlite3.c"),
+            .flags = &.{ "-DSQLITE_OMIT_LOAD_EXTENSION=1", "-DSQLITE_ENABLE_MATH_FUNCTIONS=1" },
+        });
+    } else {
+        markdown_unit_tests.root_module.linkSystemLibrary("sqlite3", .{});
+    }
+    const run_markdown_unit_tests = b.addRunArtifact(markdown_unit_tests);
+    unit_test_step.dependOn(&run_markdown_unit_tests.step);
+    test_step.dependOn(&run_markdown_unit_tests.step);
 
     // Unit tests for the Parquet loader (src/parquet.zig) — decimalToText sign handling
     const parquet_unit_tests = b.addTest(.{

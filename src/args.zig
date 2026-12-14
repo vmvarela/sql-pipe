@@ -276,6 +276,7 @@ pub fn printUsage(writer: *std.Io.Writer) !void {
         \\                               schema — print inferred CREATE TABLE DDL
         \\  --sample [<n>]               (deprecated) Print schema and first <n> rows, use --inspect sample
         \\  --output <file>              Write results to file instead of stdout
+        \\                               Output format is inferred from the extension; -O overrides it
         \\  --xml-root <name>            Root element name for XML I/O (default: results)
         \\  --xml-row <name>             Row element name for XML I/O (default: row)
         \\  --json-path <path>           Dot-separated path to the JSON array for -I json (e.g. results.items)
@@ -397,6 +398,7 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) (SqlP
     var input_format: InputFormat = .csv;
     var input_format_explicit = false;
     var output_format: OutputFormat = .csv;
+    var output_format_explicit = false;
 
     var max_rows: ?usize = null;
     var verbose = false;
@@ -461,14 +463,18 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) (SqlP
             header = true;
         } else if (std.mem.eql(u8, arg, "--json")) {
             output_format = .json;
+            output_format_explicit = true;
         } else if (std.mem.eql(u8, arg, "-O") or std.mem.eql(u8, arg, "--output-format")) {
             i += 1;
             if (i >= args.len) return error.InvalidOutputFormat;
             output_format = OutputFormat.parse(args[i]) catch return error.InvalidOutputFormat;
+            output_format_explicit = true;
         } else if (std.mem.startsWith(u8, arg, "--output-format=")) {
             output_format = OutputFormat.parse(arg["--output-format=".len..]) catch return error.InvalidOutputFormat;
+            output_format_explicit = true;
         } else if (std.mem.startsWith(u8, arg, "-O=")) {
             output_format = OutputFormat.parse(arg["-O=".len..]) catch return error.InvalidOutputFormat;
+            output_format_explicit = true;
         } else if (std.mem.eql(u8, arg, "--sql-table")) {
             i += 1;
             if (i >= args.len) return error.MissingSqlTableValue;
@@ -801,6 +807,12 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) (SqlP
             }
         }
     }
+
+    // ─── Infer output format from --output extension ───────────────────────
+    // Applies only with --output and only when -O/--output-format/--json was
+    // not given; an explicit -O always wins. Unknown or missing extension → csv.
+    if (output != null and !output_format_explicit)
+        output_format = OutputFormat.fromExtension(output.?) orelse .csv;
 
     // ─── Convert positional args to files + query ──────────────────────────
     const pos = positional_args.items;
