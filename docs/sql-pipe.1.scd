@@ -24,12 +24,10 @@ DESCRIPTION
 	executes the provided SQL query, and prints the results as CSV (or
 	JSON/XML when requested) to standard output.
 
-	When reading from stdin, data is loaded into a table named *t*. With *--url*,
-	the fetched response is loaded into *t* and stdin is ignored. When files
-	are passed as positional arguments, each file becomes a table named after
-	its basename without extension (e.g., *orders.csv* becomes table *orders*).
-	File arguments remain available with *--url*. Stdin and file arguments can
-	be combined — stdin is table *t* when *--url* is not used.
+	Stdin alone creates a table named *t*. In a query with files or URLs,
+	stdin creates a table named *stdin*. Each file creates a table named
+	after its basename without extension. Each URL creates a table named
+	by position (*url0*, *url1*, ...) or by an explicit alias.
 
 	Input format for files is auto-detected from the file extension (*.csv*,
 	*.tsv*, *.json*, *.ndjson*, *.yaml*, *.yml*, *.xml*, *.parquet*). Unrecognized or
@@ -117,9 +115,8 @@ OPTIONS
 		accidentally piping extremely large files into memory.
 
 	*-u, --url* <url>
-		Fetch HTTP or HTTPS input from <url> into table *t*. Stdin is ignored
-		when this option is used; file arguments remain available. Use *-I* /
-		*--input-format* when format cannot be inferred from the URL.
+		Fetch HTTP or HTTPS input. Use *NAME=URL* for a custom table name.
+		Use *-I* after the URL to specify its input format.
 
 	*--http-header* <header>
 		Add an HTTP request header for *--url*, in *Key: Value* form. Repeat
@@ -209,7 +206,7 @@ OPTIONS
 	*--schema* [DEPRECATED]
 		Use *--inspect schema* instead. Load input and print the inferred
 		CREATE TABLE DDL to standard output. Each input file generates one
-		DDL block; stdin uses table *t*. No query is required. Compatible
+		DDL block; stdin alone uses table *t*. No query is required. Compatible
 		with *--delimiter*, *--tsv*, *--no-type-inference*, and *-I* /
 		*--input-format* (csv, tsv, json, ndjson, yaml, xml). Mutually
 		exclusive with a query argument, *--columns*, *--validate*,
@@ -365,7 +362,7 @@ EXAMPLES
 
 	Fetch URL input into table t:
 
-		$ sql-pipe --url https://example.com/orders.csv 'SELECT \* FROM t'
+		$ sql-pipe --url https://example.com/orders.csv 'SELECT \* FROM url0'
 
 	Join two files:
 
@@ -397,10 +394,10 @@ EXAMPLES
 
 		$ sql-pipe -I tsv data.txt 'SELECT \* FROM data'
 
-	Mix stdin (as table t) with a file argument:
+	Mix stdin (as table stdin) with a file argument:
 
 		$ cat events.csv | sql-pipe users.csv ++
-		    'SELECT \* FROM t JOIN users ON t.uid = users.id'
+		    'SELECT \* FROM stdin JOIN users ON stdin.uid = users.id'
 
 	Read query from a file:
 
@@ -462,7 +459,7 @@ EXAMPLES
 
 	Query XML input with nested structure using --xml-root and --xml-row (e.g. RSS feeds):
 
-		$ sql-pipe --url https://feeds.example.com/news.rss -I xml --xml-root channel --xml-row item 'SELECT title FROM t LIMIT 5'
+		$ sql-pipe --url https://feeds.example.com/news.rss -I xml --xml-root channel --xml-row item 'SELECT title FROM url0 LIMIT 5'
 
 	Output results as XML with custom element names:
 

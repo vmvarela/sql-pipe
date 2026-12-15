@@ -1,10 +1,3 @@
-//! UTF-8 display-width helpers shared by table.zig and markdown.zig.
-//!
-//! Provides:
-//!   utf8CharLen, utf8DecodeRaw, isWideCodepoint — low-level UTF-8 inspection
-//!   visualWidth — terminal display width of a string (CJK = 2, ASCII = 1)
-//!   writeCharRepeated, writeSpaces — efficient repeated-string output
-
 const std = @import("std");
 
 // Ranges with terminal display width 2. Covers Unicode East Asian Width W/F

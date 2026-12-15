@@ -149,171 +149,22 @@ pub fn build(b: *std.Build) void {
     fixture_test_step.dependOn(b.getInstallStep());
     test_step.dependOn(fixture_test_step);
 
-    const unit_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/csv.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
+    const unit_tests = b.addTest(.{ .root_module = exe.root_module });
     const run_unit_tests = b.addRunArtifact(unit_tests);
-    const unit_test_step = b.step("unit-test", "Run CSV unit tests");
+    const unit_test_step = b.step("unit-test", "Run unit tests");
     unit_test_step.dependOn(&run_unit_tests.step);
+    test_step.dependOn(unit_test_step);
 
-    // Unit tests for the XML parser (src/xml.zig)
-    const xml_unit_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/xml.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    xml_unit_tests.root_module.addImport("c", translate_c.createModule());
-    xml_unit_tests.root_module.addImport("yaml", translate_yaml.createModule());
-    xml_unit_tests.root_module.addIncludePath(b.path("lib/yaml"));
-    xml_unit_tests.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/api.c"), .flags = &.{
-        "-DYAML_VERSION_MAJOR=0",
-        "-DYAML_VERSION_MINOR=2",
-        "-DYAML_VERSION_PATCH=5",
-        "-DYAML_VERSION_STRING=\"0.2.5\"",
-    } });
-    xml_unit_tests.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/parser.c"), .flags = &.{} });
-    xml_unit_tests.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/scanner.c"), .flags = &.{} });
-    xml_unit_tests.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/reader.c"), .flags = &.{} });
-    xml_unit_tests.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/writer.c"), .flags = &.{} });
-    xml_unit_tests.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/loader.c"), .flags = &.{} });
-    if (bundle_sqlite) {
-        xml_unit_tests.root_module.addIncludePath(b.path("lib"));
-        xml_unit_tests.root_module.addCSourceFile(.{
-            .file = b.path("lib/sqlite3.c"),
-            .flags = &.{ "-DSQLITE_OMIT_LOAD_EXTENSION=1", "-DSQLITE_ENABLE_MATH_FUNCTIONS=1" },
-        });
-    } else {
-        xml_unit_tests.root_module.linkSystemLibrary("sqlite3", .{});
+    for ([_][]const u8{ "cli", "input", "output", "database", "repl", "fixtures" }) |name| {
+        const script = b.addSystemCommand(&.{ "bash", b.fmt("tests/{s}.sh", .{name}) });
+        if (std.mem.eql(u8, name, "input")) script.addArtifactArg(http_server);
+        script.step.dependOn(b.getInstallStep());
+        const suite = if (std.mem.eql(u8, name, "fixtures")) fixture_test_step else test_step;
+        suite.dependOn(&script.step);
     }
-    const run_xml_unit_tests = b.addRunArtifact(xml_unit_tests);
-    test_step.dependOn(&run_xml_unit_tests.step);
-    unit_test_step.dependOn(&run_xml_unit_tests.step);
 
-    // Unit tests for the CSV loader (src/loader.zig) — isDate, isDateTime, inferTypes, normalize helpers
-    const loader_unit_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/loader.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    loader_unit_tests.root_module.addImport("c", translate_c.createModule());
-    loader_unit_tests.root_module.addImport("yaml", translate_yaml.createModule());
-    loader_unit_tests.root_module.addIncludePath(b.path("lib/yaml"));
-    loader_unit_tests.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/api.c"), .flags = &.{
-        "-DYAML_VERSION_MAJOR=0",
-        "-DYAML_VERSION_MINOR=2",
-        "-DYAML_VERSION_PATCH=5",
-        "-DYAML_VERSION_STRING=\"0.2.5\"",
-    } });
-    loader_unit_tests.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/parser.c"), .flags = &.{} });
-    loader_unit_tests.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/scanner.c"), .flags = &.{} });
-    loader_unit_tests.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/reader.c"), .flags = &.{} });
-    loader_unit_tests.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/writer.c"), .flags = &.{} });
-    loader_unit_tests.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/loader.c"), .flags = &.{} });
-    if (bundle_sqlite) {
-        loader_unit_tests.root_module.addIncludePath(b.path("lib"));
-        loader_unit_tests.root_module.addCSourceFile(.{
-            .file = b.path("lib/sqlite3.c"),
-            .flags = &.{ "-DSQLITE_OMIT_LOAD_EXTENSION=1", "-DSQLITE_ENABLE_MATH_FUNCTIONS=1" },
-        });
-    } else {
-        loader_unit_tests.root_module.linkSystemLibrary("sqlite3", .{});
-    }
-    const run_loader_unit_tests = b.addRunArtifact(loader_unit_tests);
-    unit_test_step.dependOn(&run_loader_unit_tests.step);
-
-    // Unit tests for format detection (src/format.zig) — OutputFormat.fromExtension
-    const format_unit_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/format.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    const run_format_unit_tests = b.addRunArtifact(format_unit_tests);
-    unit_test_step.dependOn(&run_format_unit_tests.step);
-    test_step.dependOn(&run_format_unit_tests.step);
-
-    const markdown_unit_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/markdown.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    markdown_unit_tests.root_module.addImport("c", translate_c.createModule());
-    if (bundle_sqlite) {
-        markdown_unit_tests.root_module.addCSourceFile(.{
-            .file = b.path("lib/sqlite3.c"),
-            .flags = &.{ "-DSQLITE_OMIT_LOAD_EXTENSION=1", "-DSQLITE_ENABLE_MATH_FUNCTIONS=1" },
-        });
-    } else {
-        markdown_unit_tests.root_module.linkSystemLibrary("sqlite3", .{});
-    }
-    const run_markdown_unit_tests = b.addRunArtifact(markdown_unit_tests);
-    unit_test_step.dependOn(&run_markdown_unit_tests.step);
-    test_step.dependOn(&run_markdown_unit_tests.step);
-
-    // Unit tests for the Parquet loader (src/parquet.zig) — decimalToText sign handling
-    const parquet_unit_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/parquet.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    parquet_unit_tests.root_module.addImport("c", translate_c.createModule());
-    parquet_unit_tests.root_module.addImport("zig_parquet", zig_parquet.module("parquet"));
-    if (bundle_sqlite) {
-        parquet_unit_tests.root_module.addIncludePath(b.path("lib"));
-        parquet_unit_tests.root_module.addCSourceFile(.{
-            .file = b.path("lib/sqlite3.c"),
-            .flags = &.{ "-DSQLITE_OMIT_LOAD_EXTENSION=1", "-DSQLITE_ENABLE_MATH_FUNCTIONS=1" },
-        });
-    } else {
-        parquet_unit_tests.root_module.linkSystemLibrary("sqlite3", .{});
-    }
-    const run_parquet_unit_tests = b.addRunArtifact(parquet_unit_tests);
-    unit_test_step.dependOn(&run_parquet_unit_tests.step);
-
-    // Grouped CLI integration tests live in tests/*.sh; keep Zig build artifacts here.
-    const test_cli_scripts = b.addSystemCommand(&.{ "bash", "tests/cli.sh" });
-    test_cli_scripts.step.dependOn(b.getInstallStep());
-    test_step.dependOn(&test_cli_scripts.step);
-
-    const test_input_scripts = b.addSystemCommand(&.{ "bash", "tests/input.sh" });
-    test_input_scripts.addArtifactArg(http_server);
-    test_input_scripts.step.dependOn(b.getInstallStep());
-    test_step.dependOn(&test_input_scripts.step);
-
-    const test_output_scripts = b.addSystemCommand(&.{ "bash", "tests/output.sh" });
-    test_output_scripts.step.dependOn(b.getInstallStep());
-    test_step.dependOn(&test_output_scripts.step);
     const table_writes_step = b.step("test-table-writes", "Run table write regression tests");
     const table_writes_test = b.addSystemCommand(&.{ "bash", "tests/output.sh", "--table-writes" });
     table_writes_test.step.dependOn(b.getInstallStep());
     table_writes_step.dependOn(&table_writes_test.step);
-
-    const test_database_scripts = b.addSystemCommand(&.{ "bash", "tests/database.sh" });
-    test_database_scripts.step.dependOn(b.getInstallStep());
-    test_step.dependOn(&test_database_scripts.step);
-
-    const test_repl_scripts = b.addSystemCommand(&.{ "bash", "tests/repl.sh" });
-    test_repl_scripts.step.dependOn(b.getInstallStep());
-    test_step.dependOn(&test_repl_scripts.step);
-
-    const fixture_scripts = b.addSystemCommand(&.{ "bash", "tests/fixtures.sh" });
-    fixture_scripts.step.dependOn(b.getInstallStep());
-    fixture_test_step.dependOn(&fixture_scripts.step);
 }

@@ -61,35 +61,32 @@ pub const ColumnType = enum {
     }
 };
 
-/// Append a double-quoted SQL identifier to an ArrayList, escaping embedded double quotes.
-/// Exits with csv_error on OOM.
-pub fn appendQuotedId(allocator: std.mem.Allocator, writer: *std.Io.Writer, sql: *std.ArrayList(u8), name: []const u8) void {
-    sql.append(allocator, '"') catch fatal("out of memory", writer, .csv_error, .{});
-    for (name) |ch| {
-        if (ch == '"') sql.append(allocator, '"') catch fatal("out of memory", writer, .csv_error, .{});
-        sql.append(allocator, ch) catch fatal("out of memory", writer, .csv_error, .{});
+const Quoted = struct {
+    value: []const u8,
+    quote: u8,
+
+    pub fn format(self: Quoted, writer: *std.Io.Writer) !void {
+        try writer.writeByte(self.quote);
+        for (self.value) |ch| {
+            if (ch == self.quote) try writer.writeByte(ch);
+            try writer.writeByte(ch);
+        }
+        try writer.writeByte(self.quote);
     }
-    sql.append(allocator, '"') catch fatal("out of memory", writer, .csv_error, .{});
+};
+
+pub fn identifier(name: []const u8) Quoted {
+    return .{ .value = name, .quote = '"' };
 }
 
-/// Append a single-quoted SQL string literal to an ArrayList, escaping embedded single quotes.
-/// Exits with csv_error on OOM.
-pub fn appendStringLiteral(allocator: std.mem.Allocator, writer: *std.Io.Writer, sql: *std.ArrayList(u8), value: []const u8) void {
-    sql.append(allocator, '\'') catch fatal("out of memory", writer, .csv_error, .{});
-    for (value) |ch| {
-        if (ch == '\'') sql.append(allocator, '\'') catch fatal("out of memory", writer, .csv_error, .{});
-        sql.append(allocator, ch) catch fatal("out of memory", writer, .csv_error, .{});
-    }
-    sql.append(allocator, '\'') catch fatal("out of memory", writer, .csv_error, .{});
+pub fn literal(value: []const u8) Quoted {
+    return .{ .value = value, .quote = '\'' };
 }
 
-/// fatal(fmt, writer, code, args) → noreturn
-///
-/// Writes an error message to writer and exits with the given code.
 pub fn fatal(comptime fmt: []const u8, writer: *std.Io.Writer, code: ExitCode, args: anytype) noreturn {
     writer.print("error: " ++ fmt ++ "\n", args) catch |err| std.log.err("failed to write error: {}", .{err});
     writer.flush() catch |err| std.log.err("failed to flush: {}", .{err});
-    std.process.exit(@intFromEnum(code));
+    std.process.exit(@backingInt(code));
 }
 
 /// Read all remaining input from a reader into an allocated buffer. Fatal on error.
@@ -112,12 +109,8 @@ pub fn checkMaxRows(rows_inserted: usize, max_rows: ?usize, stderr_writer: *std.
 
 /// Execute a SQL statement via sqlite3_exec; fatal on error with the SQLite error message.
 fn execSql(db: *c.sqlite3, sql: [*c]const u8, writer: *std.Io.Writer) void {
-    var errmsg: [*c]u8 = null;
-    if (c.sqlite3_exec(db, sql, null, null, &errmsg) != c.SQLITE_OK) {
-        const msg = if (errmsg != null) std.mem.span(errmsg) else std.mem.span(c.sqlite3_errmsg(db));
-        if (errmsg != null) c.sqlite3_free(errmsg);
-        fatal("{s}", writer, .sql_error, .{msg});
-    }
+    if (c.sqlite3_exec(db, sql, null, null, null) != c.SQLITE_OK)
+        fatal("{s}", writer, .sql_error, .{std.mem.span(c.sqlite3_errmsg(db))});
 }
 
 /// Get the name of a SQLite column as a Zig slice. Returns null if unavailable.
@@ -143,28 +136,9 @@ pub fn createAllTextTable(
     cols: []const []const u8,
     writer: *std.Io.Writer,
 ) void {
-    var sql: std.ArrayList(u8) = .empty;
-    defer sql.deinit(allocator);
-
-    sql.appendSlice(allocator, "CREATE TABLE ") catch fatal("out of memory", writer, .csv_error, .{});
-    appendQuotedId(allocator, writer, &sql, table_name);
-    sql.appendSlice(allocator, " (") catch fatal("out of memory", writer, .csv_error, .{});
-    for (cols, 0..) |col, i| {
-        if (i > 0) sql.appendSlice(allocator, ", ") catch fatal("out of memory", writer, .csv_error, .{});
-        sql.append(allocator, '"') catch fatal("out of memory", writer, .csv_error, .{});
-        for (col) |ch| {
-            if (ch == '"') sql.append(allocator, '"') catch fatal("out of memory", writer, .csv_error, .{});
-            sql.append(allocator, ch) catch fatal("out of memory", writer, .csv_error, .{});
-        }
-        sql.appendSlice(allocator, "\" TEXT") catch fatal("out of memory", writer, .csv_error, .{});
-    }
-    sql.appendSlice(allocator, ")") catch fatal("out of memory", writer, .csv_error, .{});
-    sql.append(allocator, 0) catch fatal("out of memory", writer, .csv_error, .{});
-
-    execSql(db, sql.items.ptr, writer);
+    createTable(allocator, db, table_name, cols, null, writer);
 }
 
-/// Prepare `INSERT INTO <table_name> VALUES (?, …, ?)` with n parameters.
 pub fn prepareInsertStmt(
     allocator: std.mem.Allocator,
     db: *c.sqlite3,
@@ -175,15 +149,11 @@ pub fn prepareInsertStmt(
     var sql: std.ArrayList(u8) = .empty;
     defer sql.deinit(allocator);
 
-    sql.appendSlice(allocator, "INSERT INTO ") catch fatal("out of memory", writer, .csv_error, .{});
-    appendQuotedId(allocator, writer, &sql, table_name);
-    sql.appendSlice(allocator, " VALUES (") catch fatal("out of memory", writer, .csv_error, .{});
+    sql.print(allocator, "INSERT INTO {f} VALUES (", .{identifier(table_name)}) catch fatal("out of memory", writer, .csv_error, .{});
     for (0..n) |i| {
-        if (i > 0) sql.append(allocator, ',') catch fatal("out of memory", writer, .csv_error, .{});
-        sql.append(allocator, '?') catch fatal("out of memory", writer, .csv_error, .{});
+        sql.appendSlice(allocator, if (i == 0) "?" else ",?") catch fatal("out of memory", writer, .csv_error, .{});
     }
-    sql.appendSlice(allocator, ")") catch fatal("out of memory", writer, .csv_error, .{});
-    sql.append(allocator, 0) catch fatal("out of memory", writer, .csv_error, .{});
+    sql.appendSlice(allocator, ")\x00") catch fatal("out of memory", writer, .csv_error, .{});
 
     var stmt: ?*c.sqlite3_stmt = null;
     if (c.sqlite3_prepare_v2(db, sql.items.ptr, -1, &stmt, null) != c.SQLITE_OK)
@@ -199,95 +169,41 @@ pub fn commitTransaction(db: *c.sqlite3, writer: *std.Io.Writer) void {
     execSql(db, "COMMIT", writer);
 }
 
-/// openDb(disk, save_path, writer) → *sqlite3
-/// Pre:  —
-/// Post: result is an open, empty SQLite database handle.
-///       When save_path != null: file-backed database at <save_path>; persists
-///         after close. PRAGMA temp_store = FILE is set. Exits with sql_error
-///         if the file cannot be opened.
-///       When disk=false: in-memory database (`:memory:`).
-///       When disk=true:  file-backed private temp database (`""`); SQLite
-///         creates a temp file and deletes it automatically on close.
-///         PRAGMA temp_store = FILE is set so ORDER BY / GROUP BY transient
-///         structures also spill to disk rather than RAM.
-///         Exits with sql_error if the temp directory is not writable.
 pub fn openDb(disk: bool, save_path: ?[:0]const u8, writer: *std.Io.Writer) *c.sqlite3 {
+    const filename: [:0]const u8 = save_path orelse if (disk) "" else ":memory:";
     var db: ?*c.sqlite3 = null;
-
-    if (save_path) |path| {
-        if (c.sqlite3_open(path.ptr, &db) != c.SQLITE_OK) {
-            const msg = std.mem.span(c.sqlite3_errmsg(db));
-            fatal("failed to open database '{s}': {s}", writer, .sql_error, .{ path, msg });
-        }
-        execSql(db.?, "PRAGMA temp_store = FILE", writer);
-        return db.?;
-    }
-
-    if (!disk) {
-        if (c.sqlite3_open(":memory:", &db) != c.SQLITE_OK)
-            fatal("failed to open in-memory database", writer, .sql_error, .{});
-        return db.?;
-    }
-
-    // Empty string → SQLite private temp file, deleted on close.
-    if (c.sqlite3_open("", &db) != c.SQLITE_OK) {
+    if (c.sqlite3_open(filename.ptr, &db) != c.SQLITE_OK) {
         const msg = std.mem.span(c.sqlite3_errmsg(db));
-        fatal("failed to open temporary database (is the temp directory writable?): {s}", writer, .sql_error, .{msg});
+        if (save_path) |path| fatal("failed to open database '{s}': {s}", writer, .sql_error, .{ path, msg });
+        if (disk) fatal("failed to open temporary database (is the temp directory writable?): {s}", writer, .sql_error, .{msg});
+        fatal("failed to open in-memory database", writer, .sql_error, .{});
     }
-
-    // Ensure transient structures (ORDER BY sorts, GROUP BY indices) also spill to disk.
-    execSql(db.?, "PRAGMA temp_store = FILE", writer);
-
+    if (disk or save_path != null) execSql(db.?, "PRAGMA temp_store = FILE", writer);
     return db.?;
 }
 
-/// createTable(allocator, db, table_name, cols, types, writer) → void
-/// Pre:  db is an open SQLite handle
-///       cols.len > 0
-///       types.len = cols.len
-///       allocator is valid
-/// Post: table exists in db with cols.len columns named by cols;
-///       each column's SQL type reflects its ColumnType value
-///       (INTEGER / REAL / TEXT with correct SQLite affinity)
-///       column identifiers are double-quote escaped per SQL syntax
 pub fn createTable(
     allocator: std.mem.Allocator,
     db: *c.sqlite3,
     table_name: []const u8,
     cols: []const []const u8,
-    types: []const ColumnType,
+    types: ?[]const ColumnType,
     writer: *std.Io.Writer,
 ) void {
     var sql: std.ArrayList(u8) = .empty;
     defer sql.deinit(allocator);
-
-    sql.appendSlice(allocator, "CREATE TABLE ") catch fatal("out of memory", writer, .csv_error, .{});
-    appendQuotedId(allocator, writer, &sql, table_name);
-    sql.appendSlice(allocator, " (") catch fatal("out of memory", writer, .csv_error, .{});
-    for (cols, 0..) |col, i| {
-        if (i > 0) sql.appendSlice(allocator, ", ") catch fatal("out of memory", writer, .csv_error, .{});
-        sql.append(allocator, '"') catch fatal("out of memory", writer, .csv_error, .{});
-        for (col) |ch| {
-            if (ch == '"') sql.append(allocator, '"') catch fatal("out of memory", writer, .csv_error, .{});
-            sql.append(allocator, ch) catch fatal("out of memory", writer, .csv_error, .{});
-        }
-        sql.append(allocator, '"') catch fatal("out of memory", writer, .csv_error, .{});
-        sql.appendSlice(allocator, switch (types[i]) {
-            .INTEGER => " INTEGER",
-            .REAL => " REAL",
-            .TEXT => " TEXT",
-            // DATE* and DATETIME* emit TEXT in DDL to guarantee TEXT affinity.
-            // Declaring "DATE" or "DATETIME" would give NUMERIC affinity, which
-            // would attempt numeric coercion of ISO 8601 strings. TEXT affinity
-            // preserves string semantics and lets all SQLite date functions work.
-            .DATE, .DATE_EU, .DATE_US,
-            .DATETIME, .DATETIME_EU, .DATETIME_US,
-            => " TEXT",
-        }) catch fatal("out of memory", writer, .csv_error, .{});
+    sql.print(allocator, "CREATE TABLE {f} (", .{identifier(table_name)}) catch fatal("out of memory", writer, .csv_error, .{});
+    for (cols, 0..) |name, i| {
+        const kind = if (types) |t| t[i] else ColumnType.TEXT;
+        const affinity = switch (kind) {
+            .INTEGER => "INTEGER",
+            .REAL => "REAL",
+            else => "TEXT",
+        };
+        sql.print(allocator, "{s}{f} {s}", .{ if (i == 0) "" else ", ", identifier(name), affinity }) catch
+            fatal("out of memory", writer, .csv_error, .{});
     }
-    sql.appendSlice(allocator, ")") catch fatal("out of memory", writer, .csv_error, .{});
-    sql.append(allocator, 0) catch fatal("out of memory", writer, .csv_error, .{});
-
+    sql.appendSlice(allocator, ")\x00") catch fatal("out of memory", writer, .csv_error, .{});
     execSql(db, sql.items.ptr, writer);
 }
 
@@ -312,53 +228,25 @@ pub fn levenshteinDistance(a: []const u8, b: []const u8) usize {
     return prev[b_len];
 }
 
-/// Return column names of `table_name` via PRAGMA table_info.
-/// Caller owns the returned slice; free each element and the slice with allocator.
-/// Returns empty slice on PRAGMA failure.
-pub fn getTableColumns(allocator: std.mem.Allocator, db: *c.sqlite3, table_name: []const u8, writer: *std.Io.Writer) [][]const u8 {
-    var sql: std.ArrayList(u8) = .empty;
-    defer sql.deinit(allocator);
-    sql.appendSlice(allocator, "PRAGMA table_info(") catch fatal("out of memory", writer, .csv_error, .{});
-    appendQuotedId(allocator, writer, &sql, table_name);
-    sql.append(allocator, ')') catch fatal("out of memory", writer, .csv_error, .{});
-    sql.append(allocator, 0) catch fatal("out of memory", writer, .csv_error, .{});
-
-    var stmt: ?*c.sqlite3_stmt = null;
-    if (c.sqlite3_prepare_v2(db, sql.items.ptr, -1, &stmt, null) != c.SQLITE_OK)
-        return &.{};
-    defer _ = c.sqlite3_finalize(stmt);
-
-    var cols = std.ArrayList([]const u8).empty;
-
-    while (c.sqlite3_step(stmt) == c.SQLITE_ROW) {
-        // PRAGMA table_info columns: cid(0), name(1), type(2), notnull(3), dflt_value(4), pk(5)
-        const name = columnText(stmt.?, 1) orelse continue;
-        const owned = allocator.dupe(u8, name) catch fatal("out of memory", writer, .csv_error, .{});
-        cols.append(allocator, owned) catch fatal("out of memory", writer, .csv_error, .{});
-    }
-
-    return cols.toOwnedSlice(allocator) catch fatal("out of memory", writer, .csv_error, .{});
-}
-
-/// Column name and declared type from PRAGMA table_info.
 pub const ColumnInfo = struct {
     names: [][]const u8,
     types: [][]const u8,
+
+    pub fn deinit(self: ColumnInfo, allocator: std.mem.Allocator) void {
+        for (self.names) |name| allocator.free(name);
+        allocator.free(self.names);
+        for (self.types) |t| allocator.free(t);
+        allocator.free(self.types);
+    }
 };
 
-/// Return column names and declared SQL types of `table_name` via PRAGMA table_info.
-/// Caller owns the returned slices; free each element and the slices with allocator.
-/// Returns empty slices on PRAGMA failure.
 pub fn getTableColumnsWithTypes(allocator: std.mem.Allocator, db: *c.sqlite3, table_name: []const u8, writer: *std.Io.Writer) ColumnInfo {
-    var sql: std.ArrayList(u8) = .empty;
-    defer sql.deinit(allocator);
-    sql.appendSlice(allocator, "PRAGMA table_info(") catch fatal("out of memory", writer, .csv_error, .{});
-    appendQuotedId(allocator, writer, &sql, table_name);
-    sql.append(allocator, ')') catch fatal("out of memory", writer, .csv_error, .{});
-    sql.append(allocator, 0) catch fatal("out of memory", writer, .csv_error, .{});
+    const sql = std.fmt.allocPrintSentinel(allocator, "PRAGMA table_info({f})", .{identifier(table_name)}, 0) catch
+        fatal("out of memory", writer, .csv_error, .{});
+    defer allocator.free(sql);
 
     var stmt: ?*c.sqlite3_stmt = null;
-    if (c.sqlite3_prepare_v2(db, sql.items.ptr, -1, &stmt, null) != c.SQLITE_OK)
+    if (c.sqlite3_prepare_v2(db, sql.ptr, -1, &stmt, null) != c.SQLITE_OK)
         return .{ .names = &.{}, .types = &.{} };
     defer _ = c.sqlite3_finalize(stmt);
 
@@ -368,10 +256,8 @@ pub fn getTableColumnsWithTypes(allocator: std.mem.Allocator, db: *c.sqlite3, ta
     while (c.sqlite3_step(stmt) == c.SQLITE_ROW) {
         const name = columnText(stmt.?, 1) orelse continue;
         const col_type = columnText(stmt.?, 2) orelse "TEXT";
-        names.append(allocator, allocator.dupe(u8, name) catch fatal("out of memory", writer, .csv_error, .{}))
-        catch fatal("out of memory", writer, .csv_error, .{});
-        types.append(allocator, allocator.dupe(u8, col_type) catch fatal("out of memory", writer, .csv_error, .{}))
-        catch fatal("out of memory", writer, .csv_error, .{});
+        names.append(allocator, allocator.dupe(u8, name) catch fatal("out of memory", writer, .csv_error, .{})) catch fatal("out of memory", writer, .csv_error, .{});
+        types.append(allocator, allocator.dupe(u8, col_type) catch fatal("out of memory", writer, .csv_error, .{})) catch fatal("out of memory", writer, .csv_error, .{});
     }
 
     return .{
@@ -391,11 +277,11 @@ pub fn printSqlErrorContext(
     errmsg: []const u8,
     writer: *std.Io.Writer,
 ) void {
-    const columns = getTableColumns(allocator, db, table_name, writer);
-    defer {
-        for (columns) |col| allocator.free(col);
-        allocator.free(columns);
-    }
+    const message = allocator.dupe(u8, errmsg) catch return;
+    defer allocator.free(message);
+    const info = getTableColumnsWithTypes(allocator, db, table_name, writer);
+    defer info.deinit(allocator);
+    const columns = info.names;
     if (columns.len == 0) return;
 
     writer.writeAll("  table \"") catch return;
@@ -409,8 +295,8 @@ pub fn printSqlErrorContext(
 
     // Suggest the closest column when the error is "no such column: <name>"
     const no_such_col = "no such column: ";
-    if (std.mem.find(u8, errmsg, no_such_col)) |start| {
-        const missing = errmsg[start + no_such_col.len ..];
+    if (std.mem.find(u8, message, no_such_col)) |start| {
+        const missing = message[start + no_such_col.len ..];
         var best_col: ?[]const u8 = null;
         var best_dist: usize = std.math.maxInt(usize);
         for (columns) |col| {
@@ -489,7 +375,7 @@ fn unknownParamFatal(
                 std.log.err("failed to write hint: {}", .{err});
     }
     writer.flush() catch |err| std.log.err("failed to flush: {}", .{err});
-    std.process.exit(@intFromEnum(ExitCode.sql_error));
+    std.process.exit(@backingInt(ExitCode.sql_error));
 }
 
 /// Print SQL error message with column context to stderr without exiting.
@@ -520,5 +406,5 @@ pub fn fatalSqlWithContext(
     writer: *std.Io.Writer,
 ) noreturn {
     printSqlError(allocator, db, table_name, errmsg, writer);
-    std.process.exit(@intFromEnum(ExitCode.sql_error));
+    std.process.exit(@backingInt(ExitCode.sql_error));
 }

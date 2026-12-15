@@ -1,16 +1,9 @@
-//! CLI argument types and parser for sql-pipe.
-
 const std = @import("std");
 const format = @import("format.zig");
 
 const InputFormat = format.InputFormat;
 const OutputFormat = format.OutputFormat;
 
-/// Structured exit codes for scripting.
-///   0 = success
-///   1 = usage error (missing query, bad flag)
-///   2 = CSV/parse error
-///   3 = SQL error
 pub const ExitCode = enum(u8) {
     success = 0,
     usage = 1,
@@ -18,10 +11,6 @@ pub const ExitCode = enum(u8) {
     sql_error = 3,
 };
 
-/// Controls pretty-printed table output.
-///   auto   — show table when stdout is a TTY, CSV when piped (default)
-///   always — force table output regardless of TTY
-///   never  — force CSV output regardless of TTY
 pub const TableMode = enum {
     auto,
     always,
@@ -36,9 +25,9 @@ pub const FileInput = struct {
 
 pub const UrlInput = struct {
     url: []const u8,
-    table_name: ?[]const u8,
-    format: ?InputFormat,
-    headers: []const []const u8,
+    table_name: []const u8,
+    format: ?InputFormat = null,
+    headers: []const []const u8 = &.{},
 };
 
 pub const SqlParam = struct {
@@ -46,15 +35,11 @@ pub const SqlParam = struct {
     value: []const u8,
 };
 
-pub const SqlPipeError = error{
+pub const ParseError = error{
     MissingQuery,
     InvalidDelimiter,
     IncompatibleFlags,
     SilentVerboseConflict,
-    ColumnsWithQuery,
-    ValidateWithQuery,
-    ValidateWithColumns,
-    OutputWithValidate,
     InvalidMaxRows,
     InvalidSavePath,
     InvalidInputFormat,
@@ -63,34 +48,15 @@ pub const SqlPipeError = error{
     MissingJsonFlagValue,
     InvalidXmlName,
     JsonPathRequiresJson,
-    OpenDbFailed,
-    EmptyInput,
-    EmptyColumnName,
-    NoColumns,
-    CreateTableFailed,
-    BeginTransactionFailed,
-    PrepareInsertFailed,
-    BindFailed,
-    StepFailed,
-    PrepareQueryFailed,
     InvalidOutputPath,
-    OutputWithColumns,
-    SampleWithQuery,
-    SampleWithJson,
-    SampleWithColumns,
     SaveIncompatibleDisk,
     SaveIncompatibleMode,
-    SampleWithValidate,
-    SampleWithOutput,
     InvalidSampleCount,
-    StatsWithFlags,
-    SchemaWithFlags,
     DuplicateTableName,
     TableWithNonCsv,
     InvalidQueryFile,
     MultipleQueryFiles,
     MissingSqlTableValue,
-    ExplainWithFlags,
     MissingNullValue,
     MissingHtmlClassValue,
     InvalidCompletionsShell,
@@ -99,7 +65,6 @@ pub const SqlPipeError = error{
     InvalidMaxBodySize,
     HttpFlagsRequireUrl,
     UrlIncompatibleMode,
-    UrlFetchFailed,
     ReplIncompatibleMode,
     ReplWithQueryFile,
     ReplWithOutput,
@@ -119,74 +84,32 @@ pub const SqlPipeError = error{
 };
 
 pub const ParsedArgs = struct {
-    /// SQL query to execute.
-    query: []const u8,
-    /// Path to file containing SQL query (when using -f/--file); null = query from positional arg.
+    query: []const u8 = "",
     query_file: ?[]const u8 = null,
-    /// Input files as positional arguments; empty when reading from stdin only.
     files: []const FileInput = &.{},
-    /// URLs to fetch input data from (repeatable); empty when not using HTTP input.
     urls: []const UrlInput = &.{},
-    /// True when stdin has piped data (not a TTY).
     has_stdin: bool = false,
-    /// Infer column types from the first 100 buffered rows when true.
-    type_inference: bool,
-    /// True when --no-stdin flag is set (skip stdin even when piped).
+    type_inference: bool = true,
     no_stdin: bool = false,
-    /// CSV field delimiter — 1 to 8 bytes (default: ",").
-    delimiter: []const u8,
-    /// Emit column names as first output row when true (CSV output only).
-    header: bool,
-    /// Input format (default: csv).
-    input_format: InputFormat,
-    /// Whether -I/--input-format was explicitly provided (vs auto-detected).
+    delimiter: []const u8 = ",",
+    input_format: InputFormat = .csv,
     input_format_explicit: bool = false,
-    /// Output format (default: csv).
-    output_format: OutputFormat,
-    /// Abort with exit 1 when more than this many data rows are read; null = unlimited.
-    max_rows: ?usize,
-    /// Print "Loaded <n> rows" to stderr after all rows are inserted when true.
-    /// When false, the message is still shown automatically when stderr is a TTY.
-    verbose: bool,
-    /// Suppress "Loaded <n> rows" unconditionally.
-    silent: bool,
-    /// Write results to this file path instead of stdout; null = write to stdout.
-    output: ?[]const u8,
-    /// Root element name for XML output (default: "results").
-    xml_root: []const u8,
-    /// Row element name for XML output (default: "row").
-    xml_row: []const u8,
-    /// Root element to navigate to for XML input; null = use actual document root.
-    xml_root_input: ?[]const u8,
-    /// Row tag filter for XML input; null = accept any direct child element as a row.
-    xml_row_input: ?[]const u8,
-    /// Dot-separated path to the JSON array (e.g. "results.items"); null = expect top-level array.
-    json_path: ?[]const u8,
-    /// Use a file-backed temporary SQLite database instead of :memory: when true.
-    /// Enables processing datasets larger than available RAM; also sets PRAGMA temp_store = FILE.
-    disk: bool,
-    /// Path to save the SQLite database to (when --save/-S is used).
-    /// When set, the DB is opened at this path directly (file-backed).
+    output_format: OutputFormat = .csv,
+    write_options: format.WriteOpts = .{},
+    max_rows: ?usize = null,
+    verbose: bool = false,
+    silent: bool = false,
+    output: ?[]const u8 = null,
+    xml_root_input: ?[]const u8 = null,
+    xml_row_input: ?[]const u8 = null,
+    json_path: ?[]const u8 = null,
+    disk: bool = false,
     save_path: ?[:0]const u8 = null,
-    /// Print EXPLAIN QUERY PLAN to stderr before executing the query.
     explain: bool = false,
-    /// Pretty-printed table output mode (default: auto — TTY detection).
     table_mode: TableMode = .auto,
-    /// Target table name for SQL INSERT output (default: "t").
-    sql_table: []const u8 = "t",
-    /// CSS class name for the HTML <table> element (default: "" = no class).
-    html_class: []const u8 = "",
-    /// Custom string for NULL values in output (default: "NULL" for CSV/TSV/table).
-    null_value: ?[]const u8 = null,
-    /// Emit SHA-256 checksum of result set to stderr when true.
     checksum: bool = false,
-    /// Maximum response body size in bytes for --url (default: 100MB).
     max_body_size: usize = 100 * 1024 * 1024,
-    /// When set, run in --inspect mode instead of normal query mode.
-    inspect_args: ?InspectArgs = null,
-    /// Number of sample rows to print when in --inspect sample mode (default: 10).
     sample_n: usize = 10,
-    /// Named SQL parameter values from -p/--param (repeatable); empty when none.
     params: []const SqlParam = &.{},
 };
 
@@ -198,10 +121,6 @@ pub const CompletionsShell = enum {
     pub fn parse(s: []const u8) error{InvalidCompletionsShell}!CompletionsShell {
         return std.meta.stringToEnum(CompletionsShell, s) orelse error.InvalidCompletionsShell;
     }
-};
-
-pub const CompletionsArgs = struct {
-    shell: CompletionsShell,
 };
 
 pub const InspectMode = enum {
@@ -217,25 +136,67 @@ pub const InspectMode = enum {
 };
 
 pub const InspectArgs = struct {
+    parsed: ParsedArgs,
     mode: InspectMode,
-    sample_n: usize = 10,
     deprecated: bool = false,
 };
 
 pub const ArgsResult = union(enum) {
-    /// Normal execution: run the query (requires query positional arg unless --repl is set).
     parsed: ParsedArgs,
-    /// User requested --repl: enter interactive REPL after loading data.
     repl: ParsedArgs,
-    /// User requested --help / -h.
     help,
-    /// User requested --version / -V.
     version,
-    /// User requested --inspect or old flag: run one of the inspect modes.
-    inspect: ParsedArgs,
-    /// User requested --completions: generate shell completion script.
-    completions: CompletionsArgs,
+    inspect: InspectArgs,
+    completions: CompletionsShell,
 };
+
+pub fn errorMessage(err: (ParseError || std.mem.Allocator.Error)) ?[]const u8 {
+    return switch (err) {
+        error.IncompatibleFlags => "--header cannot be combined with non-CSV/TSV/HTML output format",
+        error.InvalidUrl => "--url requires a non-empty HTTP/HTTPS URL",
+        error.InvalidHttpHeader => "--http-header requires a non-empty 'Name: Value' header",
+        error.InvalidMaxBodySize => "--max-body-size requires a positive integer",
+        error.HttpFlagsRequireUrl => "--http-header and --max-body-size require --url",
+        error.UrlIncompatibleMode => "--url cannot be combined with --columns, --validate, or --sample",
+        error.InvalidInspectMode => "unknown inspect mode; supported: columns, validate, sample, stats, schema",
+        error.MissingInspectMode => "--inspect requires a mode argument (columns, validate, sample, stats, schema)",
+        error.InspectWithQuery => "--inspect cannot be combined with a query argument",
+        error.InspectWithOutput => "--inspect cannot be combined with --output",
+        error.InspectWithExplain => "--inspect cannot be combined with --explain",
+        error.InspectNoInput => "--inspect requires an input source when --no-stdin is set",
+        error.InspectSampleWithJson => "--inspect sample cannot be combined with --json or a JSON output format",
+        error.ExplainWithOutput => "--explain cannot be combined with --output",
+        error.SilentVerboseConflict => "--silent cannot be combined with --verbose",
+        error.InvalidMaxRows => "--max-rows must be a positive integer",
+        error.InvalidInputFormat => "unknown input format; supported: csv, tsv, json, ndjson, xml, yaml, parquet",
+        error.InvalidOutputFormat => "unknown output format; supported: csv, tsv, json, ndjson, xml, markdown (md), html, sql",
+        error.InvalidOutputPath => "--output requires a non-empty file path",
+        error.InvalidSampleCount => "sample count must be a positive integer (--inspect sample or --sample)",
+        error.InvalidQueryFile => "-f/--file requires a non-empty file path",
+        error.MultipleQueryFiles => "only one -f/--file flag is allowed",
+        error.MissingSqlTableValue => "--sql-table requires a value",
+        error.MissingXmlFlagValue => "--xml-root and --xml-row require a value",
+        error.MissingJsonFlagValue => "--json-path requires a value",
+        error.JsonPathRequiresJson => "--json-path requires -I json",
+        error.InvalidXmlName => "--xml-root and --xml-row must be valid XML element names (letter/underscore first, then letters/digits/-/._/:)",
+        error.DuplicateTableName => "duplicate table name — file arguments must have unique basenames",
+        error.TableWithNonCsv => "--table requires CSV or TSV output format (not compatible with --json, -O json, etc.)",
+        error.InvalidSavePath => "--save requires a non-empty file path",
+        error.SaveIncompatibleMode => "--save cannot be combined with special modes",
+        error.SaveIncompatibleDisk => "--save implies --disk; remove --disk",
+        error.MissingNullValue => "--null-value requires a value",
+        error.MissingHtmlClassValue => "--html-class requires a value",
+        error.InvalidParam => "-p/--param requires NAME=VALUE with a non-empty NAME",
+        error.ParamsIncompatibleMode => "--param cannot be combined with --inspect or --repl",
+        error.InvalidCompletionsShell => "unknown shell; supported: bash, zsh, fish",
+        error.ReplIncompatibleMode => "--repl cannot be combined with other special modes",
+        error.ReplWithQueryFile => "--repl cannot be combined with -f/--file",
+        error.ReplWithOutput => "--repl cannot be combined with --output",
+        error.ReplIncompatibleExplain => "--repl cannot be combined with --explain",
+        error.OutOfMemory => "out of memory",
+        error.MissingQuery, error.InvalidDelimiter, error.DuplicateUrlTableName, error.UrlHeaderRequiresUrl => null,
+    };
+}
 
 pub fn printUsage(writer: *std.Io.Writer) !void {
     try writer.writeAll(
@@ -293,10 +254,10 @@ pub fn printUsage(writer: *std.Io.Writer) !void {
         \\  --table                      Force pretty-printed table output (auto-detected on TTY)
         \\  --no-table                   Force CSV output even when stdout is a TTY
         \\  --null-value <string>        Custom NULL representation in output (default: "NULL" for CSV/TSV/table)
-         \\  --html-class <class>         CSS class name for the HTML <table> element (-O html only)
-         \\  --checksum                   Emit SHA-256 hash of result set to stderr
+        \\  --html-class <class>         CSS class name for the HTML <table> element (-O html only)
+        \\  --checksum                   Emit SHA-256 hash of result set to stderr
         \\  -p, --param NAME=VAL         Bind SQL named parameter :NAME as TEXT (repeatable)
-         \\  -f, --file <file>            Read SQL query from file instead of command line
+        \\  -f, --file <file>            Read SQL query from file instead of command line
         \\  --completions <shell>        Generate shell completion script (bash, zsh, fish)
         \\  -h, --help                   Show this help message and exit
         \\  -V, --version                Show version and exit
@@ -365,7 +326,7 @@ pub fn printUsage(writer: *std.Io.Writer) !void {
     );
 }
 
-pub fn parseDelimiter(value: []const u8) SqlPipeError![]const u8 {
+pub fn parseDelimiter(value: []const u8) ParseError![]const u8 {
     if (std.mem.eql(u8, value, "\\t")) return "\t";
     if (value.len == 0) return error.InvalidDelimiter;
     if (value.len > 8) return error.InvalidDelimiter;
@@ -387,671 +348,255 @@ pub fn isValidXmlName(s: []const u8) bool {
     return true;
 }
 
-pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) (SqlPipeError || std.mem.Allocator.Error)!ArgsResult {
-    var query: ?[]const u8 = null;
-    var query_file: ?[]const u8 = null;
-    var query_file_seen = false;
-    var type_inference = true;
-    var no_stdin = false;
-    var delimiter: []const u8 = ",";
-    var header = false;
-    var input_format: InputFormat = .csv;
-    var input_format_explicit = false;
-    var output_format: OutputFormat = .csv;
-    var output_format_explicit = false;
+const Option = struct {
+    name: []const u8,
+    attached: ?[:0]const u8,
+    remaining: *[]const [:0]const u8,
 
-    var max_rows: ?usize = null;
-    var verbose = false;
-    var silent = false;
-    var output: ?[]const u8 = null;
-    var xml_root: []const u8 = "results";
-    var xml_row: []const u8 = "row";
-    var xml_root_input: ?[]const u8 = null;
-    var xml_row_input: ?[]const u8 = null;
-    var null_value: ?[]const u8 = null;
-    var checksum = false;
-    var json_path: ?[]const u8 = null;
-    var inspect_mode: ?InspectMode = null;
-    var inspect_sample_n: usize = 10;
-    var inspect_deprecated = false;
-    var repl_mode = false;
-    var disk = false;
-    var save_path: ?[:0]const u8 = null;
-    var explain = false;
-    var table_mode: TableMode = .auto;
-    var sql_table: []const u8 = "t";
-    var html_class: []const u8 = "";
+    fn next(remaining: *[]const [:0]const u8) Option {
+        const arg = remaining.*[0];
+        remaining.* = remaining.*[1..];
+        const split = std.mem.findScalar(u8, arg, '=') orelse arg.len;
+        return .{
+            .name = arg[0..split],
+            .attached = if (split < arg.len) arg[split + 1 ..] else null,
+            .remaining = remaining,
+        };
+    }
+
+    fn is(self: Option, name: []const u8) bool {
+        return std.mem.eql(u8, self.name, name);
+    }
+
+    fn value(self: Option, missing: ParseError) ParseError![:0]const u8 {
+        if (self.attached) |v| return v;
+        if (self.remaining.*.len == 0) return missing;
+        const v = self.remaining.*[0];
+        self.remaining.* = self.remaining.*[1..];
+        return v;
+    }
+};
+
+fn positive(value: []const u8, invalid: ParseError) ParseError!usize {
+    const n = std.fmt.parseUnsigned(usize, value, 10) catch return invalid;
+    if (n == 0) return invalid;
+    return n;
+}
+
+fn parseUrl(allocator: std.mem.Allocator, value: []const u8, index: usize) !UrlInput {
+    if (value.len == 0) return error.InvalidUrl;
+    if (!std.ascii.startsWithIgnoreCase(value, "http://") and !std.ascii.startsWithIgnoreCase(value, "https://")) {
+        if (std.mem.findScalar(u8, value, '=')) |split| {
+            if (split == 0 or split + 1 == value.len) return error.InvalidUrl;
+            return .{ .table_name = value[0..split], .url = value[split + 1 ..] };
+        }
+    }
+    return .{ .table_name = try std.fmt.allocPrint(allocator, "url{d}", .{index}), .url = value };
+}
+
+pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) (ParseError || std.mem.Allocator.Error)!ArgsResult {
+    var p: ParsedArgs = .{};
+    var repl = false;
+    var output_explicit = false;
+    var body_size_set = false;
+    var inspect: ?InspectMode = null;
+    var deprecated = false;
+    var positional: std.ArrayList([]const u8) = .empty;
+    defer positional.deinit(allocator);
     var params: std.ArrayList(SqlParam) = .empty;
-    var seen_dashdash = false;
-    var positional_args: std.ArrayList([]const u8) = .empty;
-    defer positional_args.deinit(allocator);
-
     var urls: std.ArrayList(UrlInput) = .empty;
-    var current_url_idx: ?usize = null;
-    var max_body_size: usize = 100 * 1024 * 1024;
-    var max_body_size_set = false;
+    var headers: std.ArrayList([]const u8) = .empty;
 
-    // When set, the next iteration may consume an optional immediate sample count
-    var consume_sample_count = false;
-
-    var i: usize = 1;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-        if (seen_dashdash) {
-            try positional_args.append(allocator, arg);
-        } else if (std.mem.eql(u8, arg, "--")) {
-            seen_dashdash = true;
+    var remaining = args[@min(1, args.len)..];
+    while (remaining.len > 0) {
+        const arg = remaining[0];
+        const opt = Option.next(&remaining);
+        if (std.mem.eql(u8, arg, "--")) {
+            for (remaining) |path| try positional.append(allocator, path);
+            break;
+        }
+        if (opt.is("-d") or opt.is("--delimiter")) {
+            p.delimiter = try parseDelimiter(try opt.value(error.InvalidDelimiter));
+        } else if (opt.is("-O") or opt.is("--output-format")) {
+            p.output_format = try OutputFormat.parse(try opt.value(error.InvalidOutputFormat));
+            output_explicit = true;
+        } else if (opt.is("--sql-table")) {
+            p.write_options.sql_table = try opt.value(error.MissingSqlTableValue);
+        } else if (opt.is("--max-rows")) {
+            p.max_rows = try positive(try opt.value(error.InvalidMaxRows), error.InvalidMaxRows);
+        } else if (opt.is("--inspect") or opt.is("--sample")) {
+            if (opt.is("--inspect")) {
+                inspect = try InspectMode.parse(try opt.value(error.MissingInspectMode));
+            } else {
+                deprecated = true;
+                inspect = .sample;
+                if (opt.attached) |n| {
+                    p.sample_n = try positive(n, error.InvalidSampleCount);
+                    continue;
+                }
+            }
+            if (inspect == .sample and remaining.len > 0) {
+                const n = std.fmt.parseUnsigned(usize, remaining[0], 10) catch continue;
+                if (n == 0) return error.InvalidSampleCount;
+                p.sample_n = n;
+                remaining = remaining[1..];
+            }
+        } else if (opt.is("--output")) {
+            const path = std.mem.trim(u8, try opt.value(error.InvalidOutputPath), " \t");
+            if (path.len == 0) return error.InvalidOutputPath;
+            p.output = path;
+        } else if (opt.is("--xml-root")) {
+            p.write_options.xml_root = try opt.value(error.MissingXmlFlagValue);
+            p.xml_root_input = p.write_options.xml_root;
+        } else if (opt.is("--xml-row")) {
+            p.write_options.xml_row = try opt.value(error.MissingXmlFlagValue);
+            p.xml_row_input = p.write_options.xml_row;
+        } else if (opt.is("--json-path")) {
+            p.json_path = try opt.value(error.MissingJsonFlagValue);
+        } else if (opt.is("--save") or opt.is("-S")) {
+            const path = try opt.value(error.InvalidSavePath);
+            if (path.len == 0) return error.InvalidSavePath;
+            p.save_path = path;
+        } else if (opt.is("--null-value")) {
+            p.write_options.null_value = try opt.value(error.MissingNullValue);
+        } else if (opt.is("--html-class")) {
+            p.write_options.html_class = try opt.value(error.MissingHtmlClassValue);
+        } else if (opt.is("--param") or opt.is("-p")) {
+            try setParam(allocator, &params, try parseParamValue(try opt.value(error.InvalidParam)));
+        } else if (opt.is("--completions")) {
+            const shell = try CompletionsShell.parse(try opt.value(error.InvalidCompletionsShell));
+            return .{ .completions = shell };
+        } else if (opt.is("--file") or opt.is("-f")) {
+            const path = try opt.value(error.InvalidQueryFile);
+            if (path.len == 0) return error.InvalidQueryFile;
+            if (p.query_file != null) return error.MultipleQueryFiles;
+            p.query_file = path;
+        } else if (opt.is("--url") or opt.is("-u")) {
+            const url = try opt.value(error.InvalidUrl);
+            try urls.append(allocator, try parseUrl(allocator, url, urls.items.len));
+            headers = .empty;
+        } else if (opt.is("--input-format") or opt.is("-I")) {
+            const fmt = try InputFormat.parse(try opt.value(error.InvalidInputFormat));
+            if (urls.items.len > 0) {
+                urls.items[urls.items.len - 1].format = fmt;
+            } else {
+                p.input_format = fmt;
+                p.input_format_explicit = true;
+            }
+        } else if (opt.is("--http-header")) {
+            const header = try opt.value(error.InvalidHttpHeader);
+            if (!isValidHttpHeader(header)) return error.InvalidHttpHeader;
+            if (urls.items.len == 0) return error.UrlHeaderRequiresUrl;
+            try headers.append(allocator, header);
+            urls.items[urls.items.len - 1].headers = headers.items;
+        } else if (opt.is("--max-body-size")) {
+            p.max_body_size = try positive(try opt.value(error.InvalidMaxBodySize), error.InvalidMaxBodySize);
+            body_size_set = true;
         } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
             return .help;
         } else if (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-V")) {
             return .version;
         } else if (std.mem.eql(u8, arg, "--tsv")) {
-            delimiter = "\t";
-        } else if (std.mem.eql(u8, arg, "-d") or std.mem.eql(u8, arg, "--delimiter")) {
-            i += 1;
-            if (i >= args.len) return error.InvalidDelimiter;
-            delimiter = try parseDelimiter(args[i]);
-        } else if (std.mem.startsWith(u8, arg, "--delimiter=")) {
-            delimiter = try parseDelimiter(arg["--delimiter=".len..]);
-        } else if (std.mem.startsWith(u8, arg, "-d=")) {
-            delimiter = try parseDelimiter(arg["-d=".len..]);
+            p.delimiter = "\t";
         } else if (std.mem.eql(u8, arg, "--no-type-inference")) {
-            type_inference = false;
+            p.type_inference = false;
         } else if (std.mem.eql(u8, arg, "--no-stdin")) {
-            no_stdin = true;
+            p.no_stdin = true;
         } else if (std.mem.eql(u8, arg, "--header") or std.mem.eql(u8, arg, "-H")) {
-            header = true;
+            p.write_options.header = true;
         } else if (std.mem.eql(u8, arg, "--json")) {
-            output_format = .json;
-            output_format_explicit = true;
-        } else if (std.mem.eql(u8, arg, "-O") or std.mem.eql(u8, arg, "--output-format")) {
-            i += 1;
-            if (i >= args.len) return error.InvalidOutputFormat;
-            output_format = OutputFormat.parse(args[i]) catch return error.InvalidOutputFormat;
-            output_format_explicit = true;
-        } else if (std.mem.startsWith(u8, arg, "--output-format=")) {
-            output_format = OutputFormat.parse(arg["--output-format=".len..]) catch return error.InvalidOutputFormat;
-            output_format_explicit = true;
-        } else if (std.mem.startsWith(u8, arg, "-O=")) {
-            output_format = OutputFormat.parse(arg["-O=".len..]) catch return error.InvalidOutputFormat;
-            output_format_explicit = true;
-        } else if (std.mem.eql(u8, arg, "--sql-table")) {
-            i += 1;
-            if (i >= args.len) return error.MissingSqlTableValue;
-            sql_table = args[i];
-        } else if (std.mem.startsWith(u8, arg, "--sql-table=")) {
-            sql_table = arg["--sql-table=".len..];
-        } else if (std.mem.eql(u8, arg, "--max-rows")) {
-            i += 1;
-            if (i >= args.len) return error.InvalidMaxRows;
-            max_rows = std.fmt.parseUnsigned(usize, args[i], 10) catch return error.InvalidMaxRows;
-            if (max_rows.? == 0) return error.InvalidMaxRows;
-        } else if (std.mem.startsWith(u8, arg, "--max-rows=")) {
-            max_rows = std.fmt.parseUnsigned(usize, arg["--max-rows=".len..], 10) catch return error.InvalidMaxRows;
-            if (max_rows.? == 0) return error.InvalidMaxRows;
+            p.output_format = .json;
+            output_explicit = true;
         } else if (std.mem.eql(u8, arg, "--verbose") or std.mem.eql(u8, arg, "-v")) {
-            verbose = true;
+            p.verbose = true;
         } else if (std.mem.eql(u8, arg, "--silent") or std.mem.eql(u8, arg, "-s")) {
-            silent = true;
-        } else if (std.mem.eql(u8, arg, "--inspect")) {
-            i += 1;
-            if (i >= args.len) return error.MissingInspectMode;
-            const mode = InspectMode.parse(args[i]) catch return error.InvalidInspectMode;
-            inspect_mode = mode;
-            if (mode == .sample) consume_sample_count = true;
-        } else if (std.mem.startsWith(u8, arg, "--inspect=")) {
-            const mode = InspectMode.parse(arg["--inspect=".len..]) catch return error.InvalidInspectMode;
-            inspect_mode = mode;
-            if (mode == .sample) consume_sample_count = true;
-        } else if (std.mem.eql(u8, arg, "--columns")) {
-            inspect_mode = .columns;
-            inspect_deprecated = true;
-        } else if (std.mem.eql(u8, arg, "--validate")) {
-            inspect_mode = .validate;
-            inspect_deprecated = true;
-        } else if (std.mem.eql(u8, arg, "--sample")) {
-            inspect_mode = .sample;
-            inspect_deprecated = true;
-            consume_sample_count = true;
-        } else if (std.mem.startsWith(u8, arg, "--sample=")) {
-            const val = arg["--sample=".len..];
-            const n = std.fmt.parseUnsigned(usize, val, 10) catch return error.InvalidSampleCount;
-            if (n == 0) return error.InvalidSampleCount;
-            inspect_sample_n = n;
-            inspect_mode = .sample;
-            inspect_deprecated = true;
-        } else if (std.mem.eql(u8, arg, "--stats") or std.mem.eql(u8, arg, "--profile")) {
-            inspect_mode = .stats;
-            inspect_deprecated = true;
-        } else if (std.mem.eql(u8, arg, "--schema")) {
-            inspect_mode = .schema;
-            inspect_deprecated = true;
+            p.silent = true;
         } else if (std.mem.eql(u8, arg, "--repl") or std.mem.eql(u8, arg, "-r")) {
-            repl_mode = true;
-        } else if (std.mem.eql(u8, arg, "--output")) {
-            i += 1;
-            if (i >= args.len) return error.InvalidOutputPath;
-            const trimmed = std.mem.trim(u8, args[i], " \t");
-            if (trimmed.len == 0) return error.InvalidOutputPath;
-            output = trimmed;
-        } else if (std.mem.startsWith(u8, arg, "--output=")) {
-            const trimmed = std.mem.trim(u8, arg["--output=".len..], " \t");
-            if (trimmed.len == 0) return error.InvalidOutputPath;
-            output = trimmed;
-        } else if (std.mem.eql(u8, arg, "--xml-root")) {
-            i += 1;
-            if (i >= args.len) return error.MissingXmlFlagValue;
-            xml_root = args[i];
-            xml_root_input = args[i];
-        } else if (std.mem.startsWith(u8, arg, "--xml-root=")) {
-            xml_root = arg["--xml-root=".len..];
-            xml_root_input = arg["--xml-root=".len..];
-        } else if (std.mem.eql(u8, arg, "--xml-row")) {
-            i += 1;
-            if (i >= args.len) return error.MissingXmlFlagValue;
-            xml_row = args[i];
-            xml_row_input = args[i];
-        } else if (std.mem.startsWith(u8, arg, "--xml-row=")) {
-            xml_row = arg["--xml-row=".len..];
-            xml_row_input = arg["--xml-row=".len..];
-        } else if (std.mem.eql(u8, arg, "--json-path")) {
-            i += 1;
-            if (i >= args.len) return error.MissingJsonFlagValue;
-            json_path = args[i];
-        } else if (std.mem.startsWith(u8, arg, "--json-path=")) {
-            json_path = arg["--json-path=".len..];
+            repl = true;
         } else if (std.mem.eql(u8, arg, "--disk")) {
-            disk = true;
-        } else if (std.mem.eql(u8, arg, "--save") or std.mem.eql(u8, arg, "-S")) {
-            i += 1;
-            if (i >= args.len) return error.InvalidSavePath;
-            if (args[i].len == 0) return error.InvalidSavePath;
-            save_path = args[i];
-        } else if (std.mem.startsWith(u8, arg, "--save=")) {
-            const val = arg["--save=".len..];
-            if (val.len == 0) return error.InvalidSavePath;
-            save_path = val;
-        } else if (std.mem.startsWith(u8, arg, "-S=")) {
-            const val = arg["-S=".len..];
-            if (val.len == 0) return error.InvalidSavePath;
-            save_path = val;
+            p.disk = true;
         } else if (std.mem.eql(u8, arg, "--explain")) {
-            explain = true;
+            p.explain = true;
         } else if (std.mem.eql(u8, arg, "--table")) {
-            table_mode = .always;
-        } else if (std.mem.eql(u8, arg, "--null-value")) {
-            i += 1;
-            if (i >= args.len) return error.MissingNullValue;
-            null_value = args[i];
-        } else if (std.mem.startsWith(u8, arg, "--null-value=")) {
-            null_value = arg["--null-value=".len..];
-        } else if (std.mem.eql(u8, arg, "--html-class")) {
-            i += 1;
-            if (i >= args.len) return error.MissingHtmlClassValue;
-            html_class = args[i];
-        } else if (std.mem.startsWith(u8, arg, "--html-class=")) {
-            html_class = arg["--html-class=".len..];
-        } else if (std.mem.eql(u8, arg, "--param") or std.mem.eql(u8, arg, "-p")) {
-            i += 1;
-            if (i >= args.len) return error.InvalidParam;
-            try setParam(allocator, &params, try parseParamValue(args[i]));
-        } else if (std.mem.startsWith(u8, arg, "--param=")) {
-            try setParam(allocator, &params, try parseParamValue(arg["--param=".len..]));
-        } else if (std.mem.startsWith(u8, arg, "-p=")) {
-            try setParam(allocator, &params, try parseParamValue(arg["-p=".len..]));
-        } else if (std.mem.eql(u8, arg, "--checksum")) {
-            checksum = true;
+            p.table_mode = .always;
         } else if (std.mem.eql(u8, arg, "--no-table")) {
-            table_mode = .never;
-        } else if (std.mem.eql(u8, arg, "--completions")) {
-            i += 1;
-            if (i >= args.len) return error.InvalidCompletionsShell;
-            const shell = CompletionsShell.parse(args[i]) catch return error.InvalidCompletionsShell;
-            return .{ .completions = CompletionsArgs{ .shell = shell } };
-        } else if (std.mem.startsWith(u8, arg, "--completions=")) {
-            const shell = CompletionsShell.parse(arg["--completions=".len..]) catch return error.InvalidCompletionsShell;
-            return .{ .completions = CompletionsArgs{ .shell = shell } };
-        } else if (std.mem.eql(u8, arg, "-f") or std.mem.eql(u8, arg, "--file")) {
-            i += 1;
-            if (i >= args.len) return error.InvalidQueryFile;
-            if (args[i].len == 0) return error.InvalidQueryFile;
-            if (query_file_seen) return error.MultipleQueryFiles;
-            query_file_seen = true;
-            query_file = args[i];
-        } else if (std.mem.startsWith(u8, arg, "--file=")) {
-            if (query_file_seen) return error.MultipleQueryFiles;
-            query_file_seen = true;
-            query_file = arg["--file=".len..];
-            if (query_file.?.len == 0) return error.InvalidQueryFile;
-        } else if (std.mem.startsWith(u8, arg, "-f=")) {
-            if (query_file_seen) return error.MultipleQueryFiles;
-            query_file_seen = true;
-            query_file = arg["-f=".len..];
-            if (query_file.?.len == 0) return error.InvalidQueryFile;
-        } else if (std.mem.eql(u8, arg, "--url") or std.mem.eql(u8, arg, "-u")) {
-            i += 1;
-            if (i >= args.len) return error.InvalidUrl;
-            if (args[i].len == 0) return error.InvalidUrl;
-            const url_val = args[i];
-            // Check for NAME=URL syntax
-            const eq_pos = std.mem.findScalar(u8, url_val, '=');
-            if (eq_pos) |pos| {
-                if (pos > 0) {
-                    const name = url_val[0..pos];
-                    const url = url_val[pos + 1..];
-                    if (url.len == 0) return error.InvalidUrl;
-                    try urls.append(allocator, .{
-                        .url = url,
-                        .table_name = name,
-                        .format = null,
-                        .headers = &.{},
-                    });
-                } else {
-                    try urls.append(allocator, .{
-                        .url = url_val,
-                        .table_name = null,
-                        .format = null,
-                        .headers = &.{},
-                    });
-                }
-            } else {
-                try urls.append(allocator, .{
-                    .url = url_val,
-                    .table_name = null,
-                    .format = null,
-                    .headers = &.{},
-                });
-            }
-            current_url_idx = urls.items.len - 1;
-        } else if (std.mem.startsWith(u8, arg, "--url=")) {
-            const val = arg["--url=".len..];
-            if (val.len == 0) return error.InvalidUrl;
-            const eq_pos = std.mem.findScalar(u8, val, '=');
-            if (eq_pos) |pos| {
-                if (pos > 0) {
-                    const name = val[0..pos];
-                    const url = val[pos + 1..];
-                    if (url.len == 0) return error.InvalidUrl;
-                    try urls.append(allocator, .{
-                        .url = url,
-                        .table_name = name,
-                        .format = null,
-                        .headers = &.{},
-                    });
-                } else {
-                    try urls.append(allocator, .{
-                        .url = val,
-                        .table_name = null,
-                        .format = null,
-                        .headers = &.{},
-                    });
-                }
-            } else {
-                try urls.append(allocator, .{
-                    .url = val,
-                    .table_name = null,
-                    .format = null,
-                    .headers = &.{},
-                });
-            }
-            current_url_idx = urls.items.len - 1;
-        } else if (std.mem.startsWith(u8, arg, "-u=")) {
-            const val = arg["-u=".len..];
-            if (val.len == 0) return error.InvalidUrl;
-            const eq_pos = std.mem.findScalar(u8, val, '=');
-            if (eq_pos) |pos| {
-                if (pos > 0) {
-                    const name = val[0..pos];
-                    const url = val[pos + 1..];
-                    if (url.len == 0) return error.InvalidUrl;
-                    try urls.append(allocator, .{
-                        .url = url,
-                        .table_name = name,
-                        .format = null,
-                        .headers = &.{},
-                    });
-                } else {
-                    try urls.append(allocator, .{
-                        .url = val,
-                        .table_name = null,
-                        .format = null,
-                        .headers = &.{},
-                    });
-                }
-            } else {
-                try urls.append(allocator, .{
-                    .url = val,
-                    .table_name = null,
-                    .format = null,
-                    .headers = &.{},
-                });
-            }
-            current_url_idx = urls.items.len - 1;
-        } else if (std.mem.eql(u8, arg, "--input-format") or std.mem.eql(u8, arg, "-I")) {
-            i += 1;
-            if (i >= args.len) return error.InvalidInputFormat;
-            const fmt = InputFormat.parse(args[i]) catch return error.InvalidInputFormat;
-            if (current_url_idx) |idx| {
-                urls.items[idx].format = fmt;
-            } else {
-                input_format = fmt;
-                input_format_explicit = true;
-            }
-        } else if (std.mem.startsWith(u8, arg, "--input-format=")) {
-            const fmt = InputFormat.parse(arg["--input-format=".len..]) catch return error.InvalidInputFormat;
-            if (current_url_idx) |idx| {
-                urls.items[idx].format = fmt;
-            } else {
-                input_format = fmt;
-                input_format_explicit = true;
-            }
-        } else if (std.mem.startsWith(u8, arg, "-I=")) {
-            const fmt = InputFormat.parse(arg["-I=".len..]) catch return error.InvalidInputFormat;
-            if (current_url_idx) |idx| {
-                urls.items[idx].format = fmt;
-            } else {
-                input_format = fmt;
-                input_format_explicit = true;
-            }
-        } else if (std.mem.eql(u8, arg, "--http-header")) {
-            i += 1;
-            if (i >= args.len or !isValidHttpHeader(args[i])) return error.InvalidHttpHeader;
-            if (current_url_idx) |idx| {
-                var headers: std.ArrayList([]const u8) = .empty;
-                for (urls.items[idx].headers) |h| try headers.append(allocator, h);
-                try headers.append(allocator, args[i]);
-                urls.items[idx].headers = headers.items;
-            } else {
-                return error.UrlHeaderRequiresUrl;
-            }
-        } else if (std.mem.startsWith(u8, arg, "--http-header=")) {
-            const val = arg["--http-header=".len..];
-            if (!isValidHttpHeader(val)) return error.InvalidHttpHeader;
-            if (current_url_idx) |idx| {
-                var headers: std.ArrayList([]const u8) = .empty;
-                for (urls.items[idx].headers) |h| try headers.append(allocator, h);
-                try headers.append(allocator, val);
-                urls.items[idx].headers = headers.items;
-            } else {
-                return error.UrlHeaderRequiresUrl;
-            }
-        } else if (std.mem.eql(u8, arg, "--max-body-size")) {
-            i += 1;
-            if (i >= args.len) return error.InvalidMaxBodySize;
-            max_body_size = std.fmt.parseUnsigned(usize, args[i], 10) catch return error.InvalidMaxBodySize;
-            if (max_body_size == 0) return error.InvalidMaxBodySize;
-            max_body_size_set = true;
-        } else if (std.mem.startsWith(u8, arg, "--max-body-size=")) {
-            max_body_size = std.fmt.parseUnsigned(usize, arg["--max-body-size=".len..], 10) catch return error.InvalidMaxBodySize;
-            if (max_body_size == 0) return error.InvalidMaxBodySize;
-            max_body_size_set = true;
-        } else {
-            try positional_args.append(allocator, arg);
-        }
-
-        // Consume an optional sample count immediately after the mode, with the
-        // same rules as --sample: no flags, --, or non-numbers; zero is a usage error.
-        if (consume_sample_count) {
-            consume_sample_count = false;
-            if (i + 1 < args.len) {
-                const next = args[i + 1];
-                if (next.len > 0 and next[0] != '-') {
-                    if (std.fmt.parseUnsigned(usize, next, 10)) |n| {
-                        if (n == 0) return error.InvalidSampleCount;
-                        inspect_sample_n = n;
-                        i += 1;
-                    } else |_| {
-                        // Not a number — keep default (10)
-                    }
-                }
-            }
-        }
+            p.table_mode = .never;
+        } else if (std.mem.eql(u8, arg, "--checksum")) {
+            p.checksum = true;
+        } else if (legacyMode(arg)) |mode| {
+            inspect = mode;
+            deprecated = true;
+        } else try positional.append(allocator, arg);
     }
 
-    // ─── Infer output format from --output extension ───────────────────────
-    // Applies only with --output and only when -O/--output-format/--json was
-    // not given; an explicit -O always wins. Unknown or missing extension → csv.
-    if (output != null and !output_format_explicit)
-        output_format = OutputFormat.fromExtension(output.?) orelse .csv;
-
-    // ─── Convert positional args to files + query ──────────────────────────
-    const pos = positional_args.items;
-    const is_special_mode = inspect_mode != null or repl_mode;
-
-    // Build file list from positional args
-    var files: std.ArrayList(FileInput) = .empty;
-
-    if (pos.len > 0) {
-        if (is_special_mode or query_file != null) {
-            // Special modes or -f: every positional arg is a file input
-            for (pos) |p| {
-                const name = try tableNameFromPath(allocator, p);
-                const fmt = if (input_format_explicit) input_format else (InputFormat.fromExtension(p) orelse input_format);
-                try files.append(allocator, .{
-                    .path = p,
-                    .table_name = name,
-                    .format = fmt,
-                });
-            }
-        } else {
-            // Normal mode: last positional is the query, rest are files
-            query = pos[pos.len - 1];
-            for (pos[0 .. pos.len - 1]) |p| {
-                const name = try tableNameFromPath(allocator, p);
-                const fmt = if (input_format_explicit) input_format else (InputFormat.fromExtension(p) orelse input_format);
-                try files.append(allocator, .{
-                    .path = p,
-                    .table_name = name,
-                    .format = fmt,
-                });
-            }
-        }
-    }
-
-    // Effective input format: per-file auto-detection when a file is present,
-    // else the global default (CSV) or explicit -I value.
-    const effective_input_format: InputFormat = if (files.items.len > 0)
-        (if (input_format_explicit) input_format else files.items[0].format)
-    else
-        input_format;
-
-    // Check for duplicate table names (would cause conflicting table definitions)
-    {
-        var seen = std.StringHashMap(void).init(allocator);
-        defer seen.deinit();
-        for (files.items) |f| {
-            const gop = try seen.getOrPut(f.table_name);
-            if (gop.found_existing) return error.DuplicateTableName;
-        }
-    }
-
-    // Non-CSV/TSV/HTML output format is mutually exclusive with --header
-    if (output_format != .csv and output_format != .tsv and output_format != .html and header)
-        return error.IncompatibleFlags;
-
-    // --inspect is mutually exclusive with query, output, and explain
-    if (inspect_mode != null and (query != null or query_file != null))
-        return error.InspectWithQuery;
-    if (inspect_mode != null and output != null)
-        return error.InspectWithOutput;
-    if (inspect_mode != null and explain)
-        return error.InspectWithExplain;
-    if (inspect_mode != null and no_stdin and files.items.len == 0 and urls.items.len == 0)
-        return error.InspectNoInput;
-
-    // -p/--param binds query placeholders; inspect modes and the REPL never
-    // run the CLI query, so params would be silently ignored there.
-    if (params.items.len > 0 and (inspect_mode != null or repl_mode))
-        return error.ParamsIncompatibleMode;
-
-    // --explain is mutually exclusive with --output (even outside inspect mode)
-    if (explain and output != null)
-        return error.ExplainWithOutput;
-
-    // --inspect sample is incompatible with JSON output format
-    if (inspect_mode == .sample and (output_format == .json or output_format == .ndjson))
-        return error.InspectSampleWithJson;
-
-    // --save is incompatible with special modes
-    if (save_path != null and inspect_mode != null)
-        return error.SaveIncompatibleMode;
-
-    // --save implies disk-backed behavior; both together is redundant
-    if (save_path != null and disk)
-        return error.SaveIncompatibleDisk;
-
-    // --silent and --verbose are mutually exclusive
-    if (silent and verbose)
-        return error.SilentVerboseConflict;
-
-    // --xml-root and --xml-row must be valid XML element names (only validated in XML mode)
-    if (effective_input_format == .xml or output_format == .xml) {
-        if (!isValidXmlName(xml_root) or !isValidXmlName(xml_row))
-            return error.InvalidXmlName;
-    }
-
-    // --json-path requires JSON input (the flag only applies to JSON object navigation)
-    if (json_path != null and effective_input_format != .json)
-        return error.JsonPathRequiresJson;
-
-    // --table requires CSV or TSV output format (table formatting is visual only)
-    if (table_mode == .always and output_format != .csv and output_format != .tsv)
-        return error.TableWithNonCsv;
-
-    // URL validation: columns, validate, sample inspect modes don't support URL input
-    if (urls.items.len > 0 and inspect_mode != null) {
-        const is_url_compat = switch (inspect_mode.?) {
-            .stats, .schema => true,
-            .columns, .validate, .sample => false,
+    if (p.output != null and !output_explicit)
+        p.output_format = OutputFormat.fromExtension(p.output.?) orelse .csv;
+    p.params = params.items;
+    p.urls = urls.items;
+    const needs_query = !repl and inspect == null and p.query_file == null;
+    const query = if (needs_query) positional.pop() else null;
+    const files = try allocator.alloc(FileInput, positional.items.len);
+    var seen = std.StringHashMap(void).init(allocator);
+    defer seen.deinit();
+    for (files, positional.items) |*file, path| {
+        file.* = .{
+            .path = path,
+            .table_name = tableNameFromPath(path),
+            .format = if (p.input_format_explicit) p.input_format else InputFormat.fromExtension(path) orelse p.input_format,
         };
-        if (!is_url_compat) return error.UrlIncompatibleMode;
+        if ((try seen.getOrPut(file.table_name)).found_existing) return error.DuplicateTableName;
     }
-    if (urls.items.len == 0 and max_body_size_set)
-        return error.HttpFlagsRequireUrl;
-
-    // Check for duplicate table names across URLs, files, and stdin
-    {
-        var seen = std.StringHashMap(void).init(allocator);
-        defer seen.deinit();
-        for (files.items) |f| {
-            const gop = try seen.getOrPut(f.table_name);
-            if (gop.found_existing) return error.DuplicateTableName;
-        }
-        for (urls.items, 0..) |url_input, url_idx| {
-            const table_name = url_input.table_name orelse blk: {
-                var buf: [16]u8 = undefined;
-                const written = std.fmt.bufPrint(&buf, "url{}", .{url_idx}) catch unreachable;
-                break :blk allocator.dupeSentinel(u8, written, 0) catch unreachable;
-            };
-            const gop = try seen.getOrPut(table_name);
-            if (gop.found_existing) return error.DuplicateUrlTableName;
-        }
-        // Check stdin table name
-        const stdin_table = if (urls.items.len > 0 or files.items.len > 0) "stdin" else "t";
-        const gop = try seen.getOrPut(stdin_table);
-        if (gop.found_existing) return error.DuplicateTableName;
+    p.files = files;
+    const effective = if (files.len == 0) p.input_format else files[0].format;
+    try validate(p, inspect, repl, effective, body_size_set);
+    for (p.urls) |url| {
+        if ((try seen.getOrPut(url.table_name)).found_existing) return error.DuplicateUrlTableName;
     }
+    if (seen.contains("stdin")) return error.DuplicateTableName;
 
-    // Reject the conflict before --inspect dispatch returns.
-    if (repl_mode and inspect_mode != null)
-        return error.ReplIncompatibleMode;
-
-    // --inspect mode: dispatch to the appropriate inspect sub-mode
-    if (inspect_mode) |mode| {
-        return .{ .inspect = ParsedArgs{
-            .query = "",
-            .files = files.items,
-            .urls = urls.items,
-            .type_inference = type_inference,
-            .no_stdin = no_stdin,
-            .delimiter = delimiter,
-            .header = header,
-            .input_format = switch (mode) {
-                // Pipeline modes use this for stdin; files carry their own resolved formats.
-                .stats, .schema => input_format,
-                else => effective_input_format,
-            },
-            .input_format_explicit = input_format_explicit,
-            .output_format = output_format,
-            .max_rows = max_rows,
-            .verbose = verbose,
-            .silent = silent,
-            .output = output,
-            .xml_root = xml_root,
-            .xml_row = xml_row,
-            .xml_root_input = xml_root_input,
-            .xml_row_input = xml_row_input,
-            .json_path = json_path,
-            .disk = disk,
-            .save_path = save_path,
-            .explain = explain,
-            .table_mode = table_mode,
-            .sql_table = sql_table,
-            .html_class = html_class,
-            .null_value = null_value,
-            .max_body_size = max_body_size,
-            .inspect_args = InspectArgs{ .mode = mode, .sample_n = inspect_sample_n, .deprecated = inspect_deprecated },
-            .sample_n = inspect_sample_n,
-        } };
+    if (inspect) |mode| {
+        if (repl) return error.ReplIncompatibleMode;
+        if (mode != .stats and mode != .schema) p.input_format = effective;
+        return .{ .inspect = .{ .parsed = p, .mode = mode, .deprecated = deprecated } };
     }
-
-    // --repl validation: reject incompatible flags
-    if (repl_mode) {
-        if (query_file != null) {
-            return error.ReplWithQueryFile;
-        }
-        if (output != null) {
-            return error.ReplWithOutput;
-        }
-        if (explain) {
-            return error.ReplIncompatibleExplain;
-        }
+    if (repl) {
+        if (p.query_file != null) return error.ReplWithQueryFile;
+        if (p.output != null) return error.ReplWithOutput;
+        if (p.explain) return error.ReplIncompatibleExplain;
+        return .{ .repl = p };
     }
+    if (needs_query) p.query = query orelse return error.MissingQuery;
+    return .{ .parsed = p };
+}
 
-    // When --repl is set, no query is needed (REPL reads queries interactively).
-    const resolved_query: []const u8 = if (repl_mode)
-        (query orelse "")
-    else
-        query orelse (if (query_file != null) "" else return error.MissingQuery);
+fn legacyMode(arg: []const u8) ?InspectMode {
+    if (std.mem.eql(u8, arg, "--profile")) return .stats;
+    if (!std.mem.startsWith(u8, arg, "--")) return null;
+    return InspectMode.parse(arg[2..]) catch null;
+}
 
-    const parsed_args: ParsedArgs = .{
-        .query = resolved_query,
-        .query_file = query_file,
-        .files = files.items,
-        .urls = urls.items,
-        .type_inference = type_inference,
-        .no_stdin = no_stdin,
-        .delimiter = delimiter,
-        .header = header,
-        .input_format = input_format,
-        .input_format_explicit = input_format_explicit,
-        .output_format = output_format,
-        .max_rows = max_rows,
-        .verbose = verbose,
-        .silent = silent,
-        .output = output,
-        .xml_root = xml_root,
-        .xml_row = xml_row,
-        .xml_root_input = xml_root_input,
-        .xml_row_input = xml_row_input,
-        .json_path = json_path,
-        .disk = disk,
-        .save_path = save_path,
-        .explain = explain,
-        .table_mode = table_mode,
-        .sql_table = sql_table,
-        .html_class = html_class,
-        .null_value = null_value,
-        .checksum = checksum,
-        .max_body_size = max_body_size,
-        .params = params.items,
-    };
-
-    if (repl_mode) {
-        return .{ .repl = parsed_args };
-    } else {
-        return .{ .parsed = parsed_args };
+fn validate(p: ParsedArgs, inspect: ?InspectMode, repl: bool, effective: InputFormat, body_size_set: bool) ParseError!void {
+    const delimited = p.output_format == .csv or p.output_format == .tsv;
+    if (p.write_options.header and !delimited and p.output_format != .html) return error.IncompatibleFlags;
+    if (inspect != null) {
+        if (p.query_file != null) return error.InspectWithQuery;
+        if (p.output != null) return error.InspectWithOutput;
+        if (p.explain) return error.InspectWithExplain;
+        if (p.no_stdin and p.files.len == 0 and p.urls.len == 0) return error.InspectNoInput;
     }
+    if (p.params.len > 0 and (inspect != null or repl)) return error.ParamsIncompatibleMode;
+    if (p.explain and p.output != null) return error.ExplainWithOutput;
+    if (inspect == .sample and (p.output_format == .json or p.output_format == .ndjson)) return error.InspectSampleWithJson;
+    if (p.save_path != null and inspect != null) return error.SaveIncompatibleMode;
+    if (p.save_path != null and p.disk) return error.SaveIncompatibleDisk;
+    if (p.silent and p.verbose) return error.SilentVerboseConflict;
+    if (effective == .xml or p.output_format == .xml) {
+        if (!isValidXmlName(p.write_options.xml_root) or !isValidXmlName(p.write_options.xml_row)) return error.InvalidXmlName;
+    }
+    if (p.json_path != null and effective != .json) return error.JsonPathRequiresJson;
+    if (p.table_mode == .always and !delimited) return error.TableWithNonCsv;
+    if (p.urls.len > 0 and inspect != null and inspect != .stats and inspect != .schema) return error.UrlIncompatibleMode;
+    if (p.urls.len == 0 and body_size_set) return error.HttpFlagsRequireUrl;
 }
 
 fn isValidHttpHeader(header: []const u8) bool {
@@ -1059,16 +604,12 @@ fn isValidHttpHeader(header: []const u8) bool {
     return std.mem.trim(u8, header[0..colon], " \t").len > 0;
 }
 
-/// Parse a -p/--param "NAME=VALUE" value, splitting on the first '=' so the
-/// rest (including further '=') is the value; VALUE may be empty.
-/// Missing '=' or empty NAME is a usage error.
 pub fn parseParamValue(val: []const u8) error{InvalidParam}!SqlParam {
     const eq = std.mem.findScalar(u8, val, '=') orelse return error.InvalidParam;
     if (eq == 0) return error.InvalidParam;
     return .{ .name = val[0..eq], .value = val[eq + 1 ..] };
 }
 
-/// Add/replace a parameter; repeated CLI names keep the last value.
 fn setParam(allocator: std.mem.Allocator, params: *std.ArrayList(SqlParam), param: SqlParam) !void {
     for (params.items) |*existing| {
         if (std.mem.eql(u8, existing.name, param.name)) {
@@ -1079,12 +620,48 @@ fn setParam(allocator: std.mem.Allocator, params: *std.ArrayList(SqlParam), para
     try params.append(allocator, param);
 }
 
-/// Derive a table name from a file path (basename without extension).
-/// For .gz files, strips the .gz first so "data.csv.gz" → "data".
-fn tableNameFromPath(allocator: std.mem.Allocator, path: []const u8) (std.mem.Allocator.Error)![]const u8 {
-    const inner = format.InputFormat.stripGzExtension(path);
-    // stripGzExtension can collapse a path named exactly ".gz" to "", whose
-    // stem is also empty and would produce an invalid empty table name.
-    const stem = if (std.fs.path.stem(inner).len == 0) std.fs.path.stem(path) else std.fs.path.stem(inner);
-    return allocator.dupe(u8, stem);
+fn tableNameFromPath(path: []const u8) []const u8 {
+    const stem = std.fs.path.stem(InputFormat.stripGzExtension(path));
+    return if (stem.len == 0) std.fs.path.stem(path) else stem;
+}
+
+test "URL query parameters stay in the URL and options belong to the preceding source" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const result = try parseArgs(arena.allocator(), &.{
+        "sql-pipe",                             "-I",                 "csv",
+        "--url=https://example.com/data?q=a=b", "-I=json",            "--http-header",
+        "A: 1",                                 "--http-header=B: 2", "-u",
+        "users=https://example.com/users?id=2", "-I",                 "ndjson",
+        "--http-header=C: 3",                   "select 1",
+    });
+    const parsed = result.parsed;
+    try std.testing.expectEqual(InputFormat.csv, parsed.input_format);
+    try std.testing.expectEqual(2, parsed.urls.len);
+    const first = parsed.urls[0];
+    const second = parsed.urls[1];
+    try std.testing.expectEqualStrings("url0", first.table_name);
+    try std.testing.expectEqualStrings("https://example.com/data?q=a=b", first.url);
+    try std.testing.expectEqual(InputFormat.json, first.format.?);
+    try std.testing.expectEqual(2, first.headers.len);
+    try std.testing.expectEqualStrings("B: 2", first.headers[1]);
+    try std.testing.expectEqualStrings("users", second.table_name);
+    try std.testing.expectEqualStrings("https://example.com/users?id=2", second.url);
+    try std.testing.expectEqual(InputFormat.ndjson, second.format.?);
+    try std.testing.expectEqual(1, second.headers.len);
+    try std.testing.expectEqualStrings("C: 3", second.headers[0]);
+}
+
+test "option values keep equals signs and double dash ends option parsing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const result = try parseArgs(arena.allocator(), &.{
+        "sql-pipe", "-p=x=old", "--param", "x=a=b", "--", "--header.csv.gz", "select :x",
+    });
+    const p = result.parsed;
+    try std.testing.expectEqual(1, p.params.len);
+    try std.testing.expectEqualStrings("a=b", p.params[0].value);
+    try std.testing.expectEqualStrings("--header", p.files[0].table_name);
+    try std.testing.expectEqualStrings("select :x", p.query);
+    try std.testing.expect(!p.write_options.header);
 }

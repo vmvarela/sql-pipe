@@ -71,7 +71,7 @@ jobs:
       - name: Build
         run: zig build -Dbundle-sqlite=true -Doptimize=ReleaseSafe
 
-      - name: Unit tests (csv.zig)
+      - name: Unit tests
         run: zig build unit-test -Dbundle-sqlite=true
 
       - name: Embedded Parquet compile check
