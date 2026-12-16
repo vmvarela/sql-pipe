@@ -162,11 +162,11 @@ pub fn prepareInsertStmt(
 }
 
 pub fn beginTransaction(db: *c.sqlite3, writer: *std.Io.Writer) void {
-    execSql(db, "BEGIN TRANSACTION", writer);
+    execSql(db, "SAVEPOINT input", writer);
 }
 
 pub fn commitTransaction(db: *c.sqlite3, writer: *std.Io.Writer) void {
-    execSql(db, "COMMIT", writer);
+    execSql(db, "RELEASE input", writer);
 }
 
 pub fn openDb(disk: bool, save_path: ?[:0]const u8, writer: *std.Io.Writer) *c.sqlite3 {

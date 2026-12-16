@@ -1,14 +1,11 @@
 const std = @import("std");
 const c = @import("c");
-const args_mod = @import("../args.zig");
 const sqlite_mod = @import("../sqlite.zig");
-const pipeline = @import("../pipeline.zig");
 const loader = @import("../loader.zig");
 const builtin = @import("builtin");
 
 const c_stdio = if (builtin.target.os.tag == .windows) @import("c_stdio") else struct {};
 
-const ParsedArgs = args_mod.ParsedArgs;
 const fatal = sqlite_mod.fatal;
 const printSqlError = sqlite_mod.printSqlError;
 const fmtThousands = loader.fmtThousands;
@@ -112,20 +109,11 @@ const Repl = struct {
     }
 };
 
-pub fn runRepl(
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    parsed: ParsedArgs,
-    stderr_writer: *std.Io.Writer,
-    stdout_writer: *std.Io.Writer,
-    use_table: bool,
-) void {
-    const db = sqlite_mod.openDb(parsed.disk, parsed.save_path, stderr_writer);
-    defer _ = c.sqlite3_close(db);
+pub fn runRepl(io: std.Io, query: Query, main_table: []const u8, rows: ?usize) void {
+    const allocator = query.allocator;
+    const stderr_writer = query.err;
 
-    const total_rows = pipeline.loadPipelineInputs(allocator, io, db, parsed, stderr_writer);
-
-    if (!parsed.silent) {
+    if (rows) |total_rows| {
         var count_buf: [32]u8 = undefined;
         const count_str = fmtThousands(&count_buf, total_rows);
         stderr_writer.print("Loaded {s} rows\n", .{count_str}) catch |err| {
@@ -134,10 +122,7 @@ pub fn runRepl(
         stderr_writer.flush() catch |err| std.log.err("failed to flush stderr: {}", .{err});
     }
 
-    const repl: Repl = .{
-        .query = Query.init(allocator, db, stdout_writer, stderr_writer, parsed, use_table),
-        .main_table = pipeline.mainTableName(parsed),
-    };
+    const repl: Repl = .{ .query = query, .main_table = main_table };
     var line_buf: [8192]u8 = undefined;
 
     var stdin_buf: [8192]u8 = undefined;

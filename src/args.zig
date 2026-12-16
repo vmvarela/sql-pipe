@@ -117,6 +117,12 @@ pub const ParsedArgs = struct {
         for (self.files) |file| if (file.format == .json) return true;
         return false;
     }
+
+    pub fn hasJsonPath(self: ParsedArgs) bool {
+        if (self.json_path != null) return true;
+        for (self.urls) |url| if (url.json_path != null) return true;
+        return false;
+    }
 };
 
 pub const CompletionsShell = enum {

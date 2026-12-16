@@ -52,11 +52,11 @@ SQL_PIPE_CASE_TEST_NO_INFER
 run_case 'test_http_input' "$http_server" <<'SQL_PIPE_CASE_TEST_HTTP_INPUT'
 set -euo pipefail
 server="$0"
-port_file=$(mktemp)
-err_file=$(mktemp)
-rm -f "$port_file"
+dir=$(mktemp -d)
+port_file="$dir/port"
+err_file="$dir/err"
 "$server" "$port_file" & server_pid=$!
-cleanup() { kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; rm -f "$port_file" "$err_file"; }
+cleanup() { kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; rm -rf "$dir"; }
 trap cleanup EXIT
 for _ in $(seq 1 100); do [ -s "$port_file" ] && break; sleep 0.05; done
 [ -s "$port_file" ]
@@ -76,10 +76,25 @@ if "$bin" --url "$base/missing" --json-path data.users -I csv 'SELECT 1' 2>"$err
 grep -q -- '--json-path requires -I json' "$err_file"
 if "$bin" --url "$base/csv" --json-path items 'SELECT 1' 2>"$err_file"; then exit 1; fi
 grep -q -- '--json-path requires JSON input' "$err_file"
-status=0
-"$bin" --no-stdin --json-path items --url "$base/csv" 'SELECT name FROM url0' 2>"$err_file" || status=$?
-[ "$status" -eq 1 ]
-grep -q -- '--json-path requires' "$err_file"
+saved=("$bin" --no-stdin --save "$dir/data.db")
+"${saved[@]}" 'CREATE TABLE existing AS SELECT 42 AS total'
+report="$dir/report.csv"
+echo previous > "$report"
+reject_path() {
+    local status=0
+    "${saved[@]}" --output "$report" "$@" 'SELECT name FROM url0' 2>"$err_file" || status=$?
+    [ "$status" -eq 1 ]
+    grep -q -- '--json-path requires' "$err_file"
+    [ "$(cat "$report")" = previous ]
+    [ ! -e "$dir/data.db-journal" ]
+    [ "$("${saved[@]}" "SELECT name FROM sqlite_master WHERE type = 'table'")" = existing ]
+}
+reject_path --json-path items --url "$base/csv"
+reject_path --json-path items --url "$base/csv" --url "$base/csv"
+reject_path --url "$base/csv" --url "$base/csv" --json-path items
+"${saved[@]}" --output "$report" --json-path orders --url "$base/csv" --url "$base/nested" 'SELECT name, total FROM url0, existing'
+[ "$(cat "$report")" = Ada,42 ]
+[ "$("${saved[@]}" 'SELECT total FROM url1')" = 42 ]
 [ "$("$bin" --json-path orders --url "users=$base/csv" --url "orders=$base/nested" "$join_json")" = Ada,42 ]
 [ "$("$bin" --json-path orders --url "orders=$base/nested" --url "users=$base/csv" "$join_json")" = Ada,42 ]
 [ "$("$bin" --url "$base/fallback.csv" 'SELECT name FROM url0')" = Ada ]
