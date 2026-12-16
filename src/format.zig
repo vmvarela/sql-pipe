@@ -185,7 +185,7 @@ pub const OutputWriter = struct {
             switch (c.sqlite3_column_type(stmt, i)) {
                 c.SQLITE_NULL => try writer.writeAll("NULL"),
                 c.SQLITE_INTEGER => try writer.print("{d}", .{c.sqlite3_column_int64(stmt, i)}),
-                c.SQLITE_FLOAT => try writer.print("{d}", .{c.sqlite3_column_double(stmt, i)}),
+                c.SQLITE_FLOAT => try writeSqlFloat(writer, c.sqlite3_column_double(stmt, i)),
                 c.SQLITE_BLOB => {
                     const len = c.sqlite3_column_bytes(stmt, i);
                     if (len == 0) {
@@ -214,6 +214,14 @@ pub const OutputWriter = struct {
         try writer.writeAll(");\n");
     }
 };
+
+fn writeSqlFloat(writer: *std.Io.Writer, value: f64) !void {
+    // SQLite parses bare digits as an integer, so print the exact digits when they fit.
+    const limit: f64 = 1 << 63;
+    if (value >= -limit and value < limit and value == @trunc(value))
+        return writer.print("{d}", .{@as(i64, @intFromFloat(value))});
+    return writer.print("{d}", .{value});
+}
 
 pub fn writeField(writer: *std.Io.Writer, value: []const u8, delimiter: []const u8) !void {
     const needs_quoting = std.mem.indexOf(u8, value, delimiter) != null or

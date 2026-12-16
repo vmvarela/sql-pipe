@@ -1009,6 +1009,16 @@ result=$(printf 'name,score\nAlice,3.14\nBob,30.0\n' | ./zig-out/bin/sql-pipe -O
 echo "$result" | grep -Fq "3.14)" && echo "$result" | grep -Fq " 30);" && echo "$result" | grep -vq "30.0"
 SQL_PIPE_CASE_TEST_SQL_FLOAT
 
+run_case 'SQL export preserves integral REAL values at i64 boundaries' <<'SQL_PIPE_CASE_SQL_REAL_ROUNDTRIP'
+set -euo pipefail
+bin=./zig-out/bin/sql-pipe
+insert=$("$bin" --no-stdin -O sql 'SELECT 1152921504606846976.0 AS x, -9223372036854775808.0 AS lo, 9223372036854775808.0 AS hi')
+result=$(printf '%s\n' 'CREATE TABLE t(x INTEGER, lo INTEGER, hi INTEGER);' "$insert" \
+    'SELECT x, lo, typeof(hi), hi = 9223372036854775808.0 FROM t;' |
+    "$bin" --repl --no-stdin --no-table 2>/dev/null)
+test "$result" = '1152921504606846976,-9223372036854775808,real,1'
+SQL_PIPE_CASE_SQL_REAL_ROUNDTRIP
+
 # Integration test 174g: Empty result set
 run_case 'test_sql_empty' <<'SQL_PIPE_CASE_TEST_SQL_EMPTY'
 result=$(printf 'name,age\nAlice,30\n' | ./zig-out/bin/sql-pipe -O sql 'SELECT * FROM t WHERE age > 100')
