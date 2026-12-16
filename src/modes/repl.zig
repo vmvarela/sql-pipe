@@ -28,14 +28,19 @@ fn readLine(reader: anytype, stderr: *std.Io.Writer, prompt: []const u8, buffer:
             error.EndOfStream => break,
             else => return null,
         };
-        if (byte == '\n') return std.mem.trimEnd(u8, buffer[0..len], "\r");
+        if (byte == '\n') {
+            const line = buffer[0..len];
+            // Windows getc already translates CRLF in text mode.
+            if (builtin.target.os.tag == .windows) return line;
+            return std.mem.cutSuffix(u8, line, "\r") orelse line;
+        }
         buffer[len] = byte;
         len += 1;
     }
     if (len == 0) return null;
     if (len == buffer.len)
         stderr.print("warning: input line truncated at {d} bytes\n", .{len}) catch return null;
-    return std.mem.trimEnd(u8, buffer[0..len], "\r");
+    return buffer[0..len];
 }
 
 const Repl = struct {

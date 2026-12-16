@@ -85,6 +85,10 @@ run_case 'test_repl_multiline_literal' <<'SQL_PIPE_CASE_TEST_REPL_MULTILINE_LITE
 printf "SELECT hex('  lead\n\n  trail  ');\n.exit\n" | ./zig-out/bin/sql-pipe --repl --no-stdin 2>/dev/null | grep -qx '20206C6561640A0A2020747261696C2020'
 SQL_PIPE_CASE_TEST_REPL_MULTILINE_LITERAL
 
+run_case 'REPL preserves a literal CR before a CRLF line ending' <<'SQL_PIPE_CASE_REPL_CRLF'
+printf "SELECT hex('a\r\nb\r\r\nc');\r\n.exit\r\n" | ./zig-out/bin/sql-pipe --repl --no-stdin 2>/dev/null | grep -qx '610A620D0A63'
+SQL_PIPE_CASE_REPL_CRLF
+
 # Integration test 194: --repl SQL error continues; statements after the
 # failure in the same submission do not run, next prompt does (issue #239)
 run_case 'test_repl_error_continues' <<'SQL_PIPE_CASE_TEST_REPL_ERROR_CONTINUES'
