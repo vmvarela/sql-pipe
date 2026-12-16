@@ -165,6 +165,14 @@ $ sql-pipe --url orders=https://example.com/orders.csv --http-header 'Authorizat
     'SELECT * FROM orders'
 ```
 
+Use `--json-path` to select a nested array of rows. Each URL can use a different path.
+
+```sh
+$ sql-pipe --url users=https://example.com/users -I json --json-path data.users \
+    --url orders=https://example.com/orders -I json --json-path results.orders \
+    'SELECT users.name, orders.total FROM users JOIN orders ON users.id = orders.user_id'
+```
+
 ### Stdin input (table `t`)
 
 When reading from stdin, data is loaded into a table called `t`:
@@ -402,6 +410,7 @@ diff <(sql-pipe --schema v1.csv) <(sql-pipe --schema v2.csv)
 | `--json` | Alias for `--output-format json` (mutually exclusive with `-H`) |
 | `--max-rows <n>` | Stop if more than `n` data rows are read (exit 1) |
 | `-u`, `--url <url>` | Fetch HTTP/HTTPS input as `url0`, `url1`, etc. Use `NAME=URL` for an explicit table name. |
+| `--json-path <path>` | Select a JSON array by dot-separated keys, e.g. `data.items`. Before the first `--url`, set the default for JSON files, stdin and URLs. After a URL, override only that URL’s path. |
 | `--http-header <header>` | Request header for `--url`, in `Key: Value` form. Repeat for multiple headers. Requests with headers do not follow redirects; headerless requests follow up to five. |
 | `--max-body-size <bytes>` | Maximum `--url` response body size (default: `104857600`, 100MB). |
 | `--validate` | Parse the entire input and print a summary (`OK: <n> rows, <m> columns (col TYPE, ...)`) to stdout. Exit 0 on success, exit 2 on parse error. No query required. Compatible with `--delimiter`, `--tsv`, `--no-type-inference`, `-I`/`--input-format` (csv, tsv, json, ndjson, yaml, xml). JSON/NDJSON/YAML/XML columns are reported as TEXT. |

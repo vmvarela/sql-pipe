@@ -64,6 +64,18 @@ base="http://127.0.0.1:$(cat "$port_file")"
 bin=./zig-out/bin/sql-pipe
 [ "$("$bin" --url "$base/csv" 'SELECT name FROM url0')" = Ada ]
 [ "$("$bin" --url "$base/json" -I json 'SELECT name FROM url0')" = Ada ]
+[ "$("$bin" --url "$base/nested" -I json --json-path data.users 'SELECT name FROM url0')" = Ada ]
+join_json='SELECT name, total FROM users JOIN orders USING (id)'
+[ "$("$bin" --url "users=$base/nested" --json-path=data.users \
+    --url "orders=$base/nested" --json-path orders "$join_json")" = Ada,42 ]
+[ "$("$bin" --json-path data.users --url "orders=$base/nested" --json-path orders \
+    --url "users=$base/nested" -I json "$join_json")" = Ada,42 ]
+printf '%s\n' '{"items":[{"name":"Lin"}]}' | "$bin" -I json --json-path items \
+    --url "$base/nested" --json-path orders 'SELECT name, total FROM stdin, url0' | grep -qx Lin,42
+if "$bin" --url "$base/missing" --json-path data.users -I csv 'SELECT 1' 2>"$err_file"; then exit 1; fi
+grep -q -- '--json-path requires -I json' "$err_file"
+if "$bin" --url "$base/csv" --json-path items 'SELECT 1' 2>"$err_file"; then exit 1; fi
+grep -q -- '--json-path requires JSON input' "$err_file"
 [ "$("$bin" --url "$base/fallback.csv" 'SELECT name FROM url0')" = Ada ]
 [ "$("$bin" --url "$base/override" -I json 'SELECT name FROM url0')" = Ada ]
 [ "$("$bin" --url "$base/headers" --http-header 'X-Test: one' --http-header 'X-Other: two' 'SELECT name FROM url0')" = Ada ]

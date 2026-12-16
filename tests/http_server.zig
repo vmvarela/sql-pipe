@@ -53,6 +53,9 @@ fn serve(io: std.Io, stream: std.Io.net.Stream, redirect_target_hits: *usize) !v
     var writer = std.Io.net.Stream.writer(stream, io, &write_buffer);
     if (std.mem.eql(u8, path, "/csv")) return respond(&writer.interface, "200 OK", "text/csv", "id,name\n1,Ada\n");
     if (std.mem.eql(u8, path, "/json")) return respond(&writer.interface, "200 OK", "application/json", "[{\"name\":\"Ada\",\"age\":7}]");
+    if (std.mem.eql(u8, path, "/nested")) return respond(&writer.interface, "200 OK", "application/json",
+        \\{"data":{"users":[{"id":1,"name":"Ada"}]},"orders":[{"id":1,"total":42}]}
+    );
     if (std.mem.eql(u8, path, "/fallback.csv")) return respond(&writer.interface, "200 OK", "application/octet-stream", "name\nAda\n");
     if (std.mem.eql(u8, path, "/override")) return respond(&writer.interface, "200 OK", "text/csv", "[{\"name\":\"Ada\"}]");
     if (std.mem.eql(u8, path, "/headers")) return respond(&writer.interface, if (saw_x_test and saw_x_other) "200 OK" else "401 Unauthorized", "text/csv", "name\nAda\n");

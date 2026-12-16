@@ -103,9 +103,12 @@ pub fn loadPipelineInputs(
 
         var body_reader = std.Io.Reader.fixed(fetch_result.body);
 
-        const input_format = if (url_input.format) |fmt| fmt else if (parsed.input_format_explicit) parsed.input_format else fetch_result.format;
-
-        total_rows += loadInput(allocator, io, db, url_input.table_name, input_format, &body_reader, parsed, stderr_writer);
+        const input_format = url_input.format orelse fetch_result.format;
+        if (url_input.json_path != null and input_format != .json)
+            fatal("--json-path requires JSON input for '{s}', detected {s}", stderr_writer, .usage, .{ url_input.table_name, @tagName(input_format) });
+        var options = parsed;
+        options.json_path = url_input.json_path orelse parsed.json_path;
+        total_rows += loadInput(allocator, io, db, url_input.table_name, input_format, &body_reader, options, stderr_writer);
     }
 
     for (parsed.files) |input| {
