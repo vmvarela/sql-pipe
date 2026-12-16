@@ -584,3 +584,8 @@ printf 'name\n\n""\n' | ./zig-out/bin/sql-pipe --no-type-inference 'SELECT COUNT
 tsv=$'name\tage\r\nAlice\t30\r\n\r\nBob\t25\r\n'
 printf '%s' "$tsv" | ./zig-out/bin/sql-pipe -I tsv 'SELECT COUNT(*), SUM(age) FROM t' | grep -qx '2,55'
 SQL_PIPE_CASE_TEST_BLANK_CSV_LINES
+
+run_case 'duplicate XML columns preserve the SQLite error message' <<'SQL_PIPE_CASE_XML_DUPLICATE'
+message=$(printf '<rows><row><x>1</x><x>2</x></row></rows>' | ./zig-out/bin/sql-pipe -I xml 'SELECT * FROM t' 2>&1)
+test "$?" -eq 3 && test "$message" = 'error: duplicate column name: x'
+SQL_PIPE_CASE_XML_DUPLICATE

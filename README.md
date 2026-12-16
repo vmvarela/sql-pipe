@@ -9,7 +9,7 @@
 It exists because `awk` is cryptic, spinning up a Python interpreter for a one-liner feels wrong, and `sqlite3 :memory:` takes four commands before you can query anything. If you know SQL and work with CSV in the terminal, this is the tool you've been reaching for.
 
 ```sh
-$ sql-pipe --url https://example.com/data.csv 'SELECT region, SUM(revenue) FROM t GROUP BY region ORDER BY 2 DESC'
+$ sql-pipe --url https://example.com/data.csv 'SELECT region, SUM(revenue) FROM url0 GROUP BY region ORDER BY 2 DESC'
 
 # Or pass files directly — each file becomes a table named after its basename
 $ sql-pipe orders.csv 'SELECT * FROM orders WHERE amount > 100'
@@ -136,25 +136,33 @@ To build from source (requires [Zig 0.17+](https://ziglang.org/download/)):
 ```sh
 git clone https://github.com/vmvarela/sql-pipe
 cd sql-pipe
-mkdir -p lib
+mkdir -p lib/yaml
 curl -fsSL https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip -o sqlite.zip
 unzip -j sqlite.zip '*/sqlite3.c' '*/sqlite3.h' -d lib/
+curl -fsSL https://github.com/yaml/libyaml/archive/refs/tags/0.2.5.tar.gz -o libyaml.tar.gz
+tar -xzf libyaml.tar.gz --strip-components=2 -C lib/yaml \
+    libyaml-0.2.5/include/yaml.h libyaml-0.2.5/src/yaml_private.h \
+    libyaml-0.2.5/src/api.c libyaml-0.2.5/src/parser.c libyaml-0.2.5/src/scanner.c \
+    libyaml-0.2.5/src/reader.c libyaml-0.2.5/src/writer.c libyaml-0.2.5/src/loader.c
 zig build -Dbundle-sqlite=true -Doptimize=ReleaseSafe
 ```
 
-Binary lands at `./zig-out/bin/sql-pipe`. SQLite and compression libraries are compiled from source — no system dependencies.
+Binary lands at `./zig-out/bin/sql-pipe`. SQLite, libyaml and compression codecs are bundled.
+
+Run `zig build unit-test -Dbundle-sqlite=true` for the unit tests. On Linux and macOS, `zig build test -Dbundle-sqlite=true` runs the unit tests and the CLI integration suites, including a local HTTP server.
 
 ## Usage
 
 Input comes from stdin or file arguments. For CSV and TSV, the first row must be a header — those column names become the schema. Results go to stdout as comma-separated values by default.
 
-### URL input (table `t`)
+### URL input
 
-Use `-u` / `--url` to fetch HTTP or HTTPS input into table `t`. File arguments remain available, but stdin is ignored when `--url` is used. Set `-I` when the URL does not reveal its format. Repeat `--http-header` for request headers; `--max-body-size` limits the response body and defaults to `104857600` bytes (100MB).
+Each `--url` creates a table named by its position, starting with `url0`. Use `NAME=URL` to choose a name. The format override `-I` and repeated `--http-header` options apply to the preceding URL. The default response limit is 100 MiB per URL.
 
 ```sh
-$ sql-pipe --url https://example.com/orders.csv --http-header 'Authorization: Bearer token' \
-    'SELECT * FROM t'
+$ sql-pipe --url 'https://example.com/orders.csv?page=2' 'SELECT * FROM url0'
+$ sql-pipe --url orders=https://example.com/orders.csv --http-header 'Authorization: Bearer token' \
+    'SELECT * FROM orders'
 ```
 
 ### Stdin input (table `t`)
@@ -183,7 +191,7 @@ $ printf 'name,age\nAlice,30\nBob,25\nCarol,35' | sql-pipe 'SELECT * FROM t'
 
 Numeric columns are right-aligned, text columns left-aligned. Pipe the output and it stays CSV — no behavior change for scripts. Use `--table` to force table output or `--no-table` to force CSV.
 
-Table and Markdown output use two passes: one to measure column widths and another to render rows. The statement is run again for the second pass, so volatile expressions such as `random()` or `CURRENT_TIMESTAMP` may produce different values or widths. Use streaming CSV output with `--no-table` when the query must be evaluated only once.
+For read-only queries, table and Markdown output use two passes: one to measure column widths and another to render rows. The statement is run again for the second pass, so volatile expressions such as `random()` or `CURRENT_TIMESTAMP` may produce different values or widths. Use streaming CSV output with `--no-table` to evaluate the query once. Writes with `RETURNING` run once and buffer the returned rows for alignment.
 
 ### Custom NULL representation
 
@@ -277,7 +285,7 @@ Real-world XML documents (RSS feeds, API responses) nest rows inside a container
 ```sh
 # Query an RSS feed: channel/item → rows
 $ sql-pipe --url https://feeds.feedburner.com/TheHackersNews -I xml \
-    --xml-root channel --xml-row item 'SELECT title FROM t LIMIT 5'
+    --xml-root channel --xml-row item 'SELECT title FROM url0 LIMIT 5'
 
 # Query XML with a custom root and row name
 $ cat events.xml | sql-pipe -I xml --xml-root events --xml-row event \
@@ -326,13 +334,11 @@ Use `-I` to override auto-detection when the extension is wrong or ambiguous (`.
 $ sql-pipe -I tsv data.txt 'SELECT * FROM data'
 ```
 
-Stdin works as table `t`. Mix stdin with file arguments:
+In a query, stdin is named `stdin` alongside files or URLs and `t` when used alone.
 
 ```sh
-# Stdin as t, file as named table
-$ cat events.csv | sql-pipe users.csv 'SELECT * FROM t JOIN users ON t.uid = users.id'
+$ cat events.csv | sql-pipe users.csv 'SELECT * FROM stdin JOIN users ON stdin.uid = users.id'
 
-# Stdin still works the old way
 $ cat data.csv | sql-pipe 'SELECT * FROM t'
 ```
 
@@ -395,7 +401,7 @@ diff <(sql-pipe --schema v1.csv) <(sql-pipe --schema v2.csv)
 | `-H`, `--header` | Print column names as the first output row (CSV/TSV/HTML) |
 | `--json` | Alias for `--output-format json` (mutually exclusive with `-H`) |
 | `--max-rows <n>` | Stop if more than `n` data rows are read (exit 1) |
-| `-u`, `--url <url>` | Fetch HTTP/HTTPS input into table `t`. Stdin is ignored; file arguments remain allowed. |
+| `-u`, `--url <url>` | Fetch HTTP/HTTPS input as `url0`, `url1`, etc. Use `NAME=URL` for an explicit table name. |
 | `--http-header <header>` | Request header for `--url`, in `Key: Value` form. Repeat for multiple headers. Requests with headers do not follow redirects; headerless requests follow up to five. |
 | `--max-body-size <bytes>` | Maximum `--url` response body size (default: `104857600`, 100MB). |
 | `--validate` | Parse the entire input and print a summary (`OK: <n> rows, <m> columns (col TYPE, ...)`) to stdout. Exit 0 on success, exit 2 on parse error. No query required. Compatible with `--delimiter`, `--tsv`, `--no-type-inference`, `-I`/`--input-format` (csv, tsv, json, ndjson, yaml, xml). JSON/NDJSON/YAML/XML columns are reported as TEXT. |
@@ -403,7 +409,7 @@ diff <(sql-pipe --schema v1.csv) <(sql-pipe --schema v2.csv)
 | `--sample [<n>]` | **Deprecated.** Use `--inspect sample` instead. Print a schema comment block to stderr and the first `<n>` data rows to stdout as CSV (default: `n=10`). The schema block lists each column name and its inferred type, prefixed with `#`. Implies `--header`. Compatible with `--delimiter` and `--tsv`. Mutually exclusive with `--json` and a query argument. No query required. |
 | `--stats` | **Deprecated.** Use `--inspect stats` instead. Load input and print per-column statistics (column name, type, non-null count, min, max, mean) as a formatted table. Mean is blank for non-numeric columns. Compatible with `--delimiter`, `--tsv`, `--no-type-inference`, `-I`/`--input-format`. Mutually exclusive with a query, `--columns`, `--validate`, `--sample`, and `--output`. |
 | `--profile` | Alias for `--stats` |
-| `--schema` | **Deprecated.** Use `--inspect schema` instead. Load input and print the inferred `CREATE TABLE` DDL to stdout. One DDL block per input file; stdin uses table `t`. Compatible with `--delimiter`, `--tsv`, `--no-type-inference`, `-I`/`--input-format`. Mutually exclusive with a query, `--columns`, `--validate`, `--sample`, `--stats`, `--output`, `--save`, and `-f`/`--file`. |
+| `--schema` | **Deprecated.** Use `--inspect schema` instead. Load input and print the inferred `CREATE TABLE` DDL to stdout. One DDL block per input file; stdin alone uses table `t`. Compatible with `--delimiter`, `--tsv`, `--no-type-inference`, `-I`/`--input-format`. Mutually exclusive with a query, `--columns`, `--validate`, `--sample`, `--stats`, `--output`, `--save`, and `-f`/`--file`. |
 | `--inspect <mode>` | Inspect input data without running a query. `<mode>` is one of: `columns` (list column names, one per line; with `-v` shows inferred types), `validate` (parse entire input, print summary: `OK: <n> rows, <m> columns`), `sample` [`<n>`] (print schema comment block and first `<n>` rows as CSV, default 10; `<n>` must be a positive integer placed directly after the mode — to sample a file whose name is a number, use `./N` or put it after `--`), `stats` (per-column statistics: type, non-null count, min, max, mean), `schema` (print inferred CREATE TABLE DDL). Mutually exclusive with a query argument, `--output`, `--explain`, and other inspect modes. Compatible with `--delimiter`, `--tsv`, `--no-type-inference`, `-I`/`--input-format` (csv, tsv, json, ndjson, yaml, xml, parquet). `--sample` implies `--header`. `--sample` and `--stats` are mutually exclusive with `--json` output. |
 | `-S`, `--save <file>` | Use `<file>` as the SQLite database instead of an in-memory database. The file persists after sql-pipe exits and can be queried with `sqlite3`. Implies disk-backed behavior; cannot be combined with `--disk` or special modes (`--columns`, `--validate`, `--sample`, `--stats`, `--schema`, `--explain`). |
 | `--disk` | Use a file-backed temporary database instead of `:memory:`. Enables processing datasets larger than available RAM. Cannot be combined with `--save`. |
@@ -659,7 +665,7 @@ Spanish first-division football since the inaugural season:
 ```sh
 $ sql-pipe --url https://raw.githubusercontent.com/jalapic/engsoccerdata/master/data-raw/spain.csv \
   'SELECT home AS team, COUNT(*) AS wins
-            FROM t WHERE CAST(hgoal AS INTEGER) > CAST(vgoal AS INTEGER) AND tier=1
+            FROM url0 WHERE CAST(hgoal AS INTEGER) > CAST(vgoal AS INTEGER) AND tier=1
             GROUP BY home ORDER BY wins DESC LIMIT 8'
 Real Madrid,1174
 FC Barcelona,1163
@@ -679,7 +685,7 @@ Same dataset, different angle — output as JSON for downstream tools:
 $ sql-pipe --url https://raw.githubusercontent.com/jalapic/engsoccerdata/master/data-raw/spain.csv --json \
     'SELECT Season, COUNT(*) AS matches,
             ROUND(CAST(SUM(CAST(hgoal AS INTEGER)+CAST(vgoal AS INTEGER)) AS REAL)/COUNT(*),2) AS avg_goals
-     FROM t WHERE tier=1 GROUP BY Season ORDER BY avg_goals DESC LIMIT 5'
+     FROM url0 WHERE tier=1 GROUP BY Season ORDER BY avg_goals DESC LIMIT 5'
 [{"Season":1929,"matches":90,"avg_goals":4.67},{"Season":1932,"matches":90,"avg_goals":4.44},...]
 ```
 
@@ -692,7 +698,7 @@ GDP-per-capita columns. Find countries with the highest life expectancy:
 $ sql-pipe --url https://raw.githubusercontent.com/plotly/datasets/master/gapminder2007.csv \
   'SELECT country, ROUND(lifeExp,1) AS life_expectancy,
           ROUND(gdpPercap) AS gdp_per_capita
-   FROM t ORDER BY life_expectancy DESC LIMIT 8'
+   FROM url0 ORDER BY life_expectancy DESC LIMIT 8'
 Japan,82.6,31656.0
 "Hong Kong, China",82.2,39725.0
 Iceland,81.8,36181.0
@@ -714,7 +720,7 @@ $ sql-pipe --url "$DATA" -H 'SELECT continent,
                          COUNT(*) AS countries,
                          ROUND(SUM(pop)/1000000.0,1) AS population_millions,
                          ROUND(AVG(lifeExp),1) AS avg_life_expectancy
-                  FROM t GROUP BY continent' \
+                  FROM url0 GROUP BY continent' \
   | sql-pipe 'SELECT continent, countries, population_millions, avg_life_expectancy
               FROM t ORDER BY CAST(population_millions AS REAL) DESC'
 Asia,33,3812.0,70.7
@@ -733,7 +739,7 @@ JSON array, which `sql-pipe` consumes directly with `-I json`:
 $ sql-pipe --url https://raw.githubusercontent.com/vega/vega-datasets/main/data/cars.json -I json \
   'SELECT Origin, COUNT(*) AS cars,
           ROUND(AVG("Miles_per_Gallon"),1) AS avg_mpg
-   FROM t WHERE "Miles_per_Gallon" IS NOT NULL
+   FROM url0 WHERE "Miles_per_Gallon" IS NOT NULL
    GROUP BY Origin ORDER BY avg_mpg DESC'
 Japan,79,30.5
 Europe,70,27.9
@@ -774,7 +780,7 @@ $ sql-pipe --url https://raw.githubusercontent.com/jalapic/engsoccerdata/master/
                  MIN(Date) AS start,
                  MAX(Date) AS end,
                  CAST(julianday(MAX(Date)) - julianday(MIN(Date)) AS INTEGER) AS days
-          FROM t WHERE tier=1 AND Season BETWEEN 2018 AND 2022
+          FROM url0 WHERE tier=1 AND Season BETWEEN 2018 AND 2022
           GROUP BY Season ORDER BY Season'
 2018,2018-08-17,2019-05-19,275
 2019,2019-08-16,2020-07-19,338

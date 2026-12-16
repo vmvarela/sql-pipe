@@ -2,10 +2,8 @@
 
 const std = @import("std");
 const format = @import("format.zig");
-const args_mod = @import("args.zig");
 
 const InputFormat = format.InputFormat;
-const SqlPipeError = args_mod.SqlPipeError;
 
 pub const FetchResult = struct {
     body: []u8,
@@ -19,7 +17,7 @@ pub fn fetchUrl(
     headers: []const []const u8,
     max_body_size: usize,
     status_code: *?u16,
-) SqlPipeError!FetchResult {
+) error{ InvalidUrl, InvalidHttpHeader, UrlFetchFailed }!FetchResult {
     const uri = std.Uri.parse(url) catch return error.InvalidUrl;
     if ((!std.ascii.eqlIgnoreCase(uri.scheme, "http") and !std.ascii.eqlIgnoreCase(uri.scheme, "https")) or uri.host == null)
         return error.InvalidUrl;
@@ -49,7 +47,7 @@ pub fn fetchUrl(
     request.sendBodiless() catch return error.UrlFetchFailed;
     var response = request.receiveHead(&redirect_buffer) catch return error.UrlFetchFailed;
     if (response.head.status.class() != .success) {
-        status_code.* = @intFromEnum(response.head.status);
+        status_code.* = @backingInt(response.head.status);
         return error.UrlFetchFailed;
     }
 
