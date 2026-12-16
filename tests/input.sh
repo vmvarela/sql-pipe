@@ -76,6 +76,12 @@ if "$bin" --url "$base/missing" --json-path data.users -I csv 'SELECT 1' 2>"$err
 grep -q -- '--json-path requires -I json' "$err_file"
 if "$bin" --url "$base/csv" --json-path items 'SELECT 1' 2>"$err_file"; then exit 1; fi
 grep -q -- '--json-path requires JSON input' "$err_file"
+status=0
+"$bin" --no-stdin --json-path items --url "$base/csv" 'SELECT name FROM url0' 2>"$err_file" || status=$?
+[ "$status" -eq 1 ]
+grep -q -- '--json-path requires' "$err_file"
+[ "$("$bin" --json-path orders --url "users=$base/csv" --url "orders=$base/nested" "$join_json")" = Ada,42 ]
+[ "$("$bin" --json-path orders --url "orders=$base/nested" --url "users=$base/csv" "$join_json")" = Ada,42 ]
 [ "$("$bin" --url "$base/fallback.csv" 'SELECT name FROM url0')" = Ada ]
 [ "$("$bin" --url "$base/override" -I json 'SELECT name FROM url0')" = Ada ]
 [ "$("$bin" --url "$base/headers" --http-header 'X-Test: one' --http-header 'X-Other: two' 'SELECT name FROM url0')" = Ada ]

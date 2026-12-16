@@ -111,6 +111,12 @@ pub const ParsedArgs = struct {
     max_body_size: usize = 100 * 1024 * 1024,
     sample_n: usize = 10,
     params: []const SqlParam = &.{},
+
+    pub fn hasLocalJson(self: ParsedArgs, include_stdin: bool) bool {
+        if (include_stdin and self.input_format == .json) return true;
+        for (self.files) |file| if (file.format == .json) return true;
+        return false;
+    }
 };
 
 pub const CompletionsShell = enum {
@@ -594,7 +600,8 @@ fn validate(p: ParsedArgs, inspect: ?InspectMode, repl: bool, effective: InputFo
     if (effective == .xml or p.output_format == .xml) {
         if (!isValidXmlName(p.write_options.xml_root) or !isValidXmlName(p.write_options.xml_row)) return error.InvalidXmlName;
     }
-    var accepts_json_path = effective == .json;
+    const single_input = inspect == .columns or inspect == .validate or inspect == .sample;
+    var accepts_json_path = if (single_input) effective == .json else p.hasLocalJson(!p.no_stdin);
     for (p.urls) |url| {
         if (url.format == null or url.format == .json) {
             accepts_json_path = true;

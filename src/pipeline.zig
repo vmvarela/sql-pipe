@@ -88,8 +88,9 @@ pub fn loadPipelineInputs(
     stderr_writer: *std.Io.Writer,
 ) usize {
     var total_rows: usize = 0;
+    var needs_json = parsed.json_path != null and !parsed.hasLocalJson(parsed.has_stdin);
 
-    for (parsed.urls) |url_input| {
+    for (parsed.urls, 0..) |url_input, i| {
         var http_status: ?u16 = null;
         const fetch_result = http_mod.fetchUrl(allocator, io, url_input.url, url_input.headers, parsed.max_body_size, &http_status) catch |err| switch (err) {
             error.InvalidUrl => fatal("invalid URL: {s}", stderr_writer, .usage, .{url_input.url}),
@@ -106,6 +107,10 @@ pub fn loadPipelineInputs(
         const input_format = url_input.format orelse fetch_result.format;
         if (url_input.json_path != null and input_format != .json)
             fatal("--json-path requires JSON input for '{s}', detected {s}", stderr_writer, .usage, .{ url_input.table_name, @tagName(input_format) });
+        if (input_format == .json) needs_json = false;
+        if (needs_json and i + 1 == parsed.urls.len)
+            fatal("--json-path requires at least one JSON input", stderr_writer, .usage, .{});
+
         var options = parsed;
         options.json_path = url_input.json_path orelse parsed.json_path;
         total_rows += loadInput(allocator, io, db, url_input.table_name, input_format, &body_reader, options, stderr_writer);
