@@ -51,21 +51,50 @@ test {
     _ = @import("parquet.zig");
 }
 
+fn openOutput(io: std.Io, output: ?[]const u8, stderr_writer: *std.Io.Writer, options: std.Io.Dir.CreateFileOptions) std.Io.File {
+    const path = output orelse return std.Io.File.stdout();
+    return std.Io.Dir.cwd().createFile(io, path, options) catch |err|
+        fatal("cannot create output file '{s}': {s}", stderr_writer, .usage, .{ path, @errorName(err) });
+}
+
 fn run(
     allocator: std.mem.Allocator,
     io: std.Io,
     parsed: args_mod.ParsedArgs,
     stderr_writer: *std.Io.Writer,
-    stdout_writer: *std.Io.Writer,
     use_table: bool,
+    repl: bool,
 ) void {
     const query = parsed.query;
+    const has_json_path = parsed.hasJsonPath();
+    const atomic_load = has_json_path and parsed.save_path != null;
+    const ready_output = if (has_json_path) null else openOutput(io, parsed.output, stderr_writer, .{});
 
     const db = sqlite_mod.openDb(parsed.disk, parsed.save_path, stderr_writer);
     defer _ = c.sqlite3_close(db);
 
+    if (atomic_load) sqlite_mod.beginImport(db, stderr_writer);
     const start_ts = std.Io.Timestamp.now(io, .awake);
     const total_rows = pipeline.loadPipelineInputs(allocator, io, db, parsed, stderr_writer);
+
+    const output = ready_output orelse openOutput(io, parsed.output, stderr_writer, .{ .truncate = !atomic_load });
+    defer if (parsed.output != null) output.close(io);
+    if (atomic_load) {
+        const truncate = parsed.output != null and (output.stat(io) catch |err|
+            fatal("cannot stat output file: {s}", stderr_writer, .usage, .{@errorName(err)})).kind == .file;
+        sqlite_mod.commitImport(db, stderr_writer);
+        if (truncate) output.setLength(io, 0) catch |err|
+            fatal("cannot truncate output file: {s}", stderr_writer, .usage, .{@errorName(err)});
+    }
+
+    var buffer: [4096]u8 = undefined;
+    var writer = output.writer(io, &buffer);
+    const stdout_writer = &writer.interface;
+    defer stdout_writer.flush() catch |err| std.log.err("failed to flush output: {}", .{err});
+
+    const main_table = pipeline.mainTableName(parsed);
+    const session = Query.init(allocator, db, stdout_writer, stderr_writer, parsed, use_table);
+    if (repl) return repl_mode.runRepl(io, session, main_table, if (parsed.silent) null else total_rows);
 
     const is_tty = std.Io.File.isTty(std.Io.File.stderr(), io) catch false;
     if (!parsed.silent and (parsed.verbose or is_tty)) {
@@ -85,9 +114,6 @@ fn run(
         stderr_writer.flush() catch |err| std.log.err("failed to flush stderr: {}", .{err});
     }
 
-    const main_table = pipeline.mainTableName(parsed);
-
-    const session = Query.init(allocator, db, stdout_writer, stderr_writer, parsed, use_table);
     if (parsed.explain) session.explain(query, parsed.params, main_table);
     session.execute(query, parsed.params) catch |err| {
         stdout_writer.flush() catch |flush_err| std.log.err("failed to flush output before fatal: {}", .{flush_err});
@@ -166,15 +192,5 @@ pub fn main(init: std.process.Init.Minimal) void {
         .auto => stdout_is_tty and (parsed.output_format == .csv or parsed.output_format == .tsv),
     };
 
-    if (args_result == .repl)
-        return repl_mode.runRepl(allocator, io, parsed, stderr_writer, stdout_writer, use_table);
-
-    const path = parsed.output orelse return run(allocator, io, parsed, stderr_writer, stdout_writer, use_table);
-    const output = std.Io.Dir.cwd().createFile(io, path, .{}) catch |err|
-        fatal("cannot create output file '{s}': {s}", stderr_writer, .usage, .{ path, @errorName(err) });
-    defer output.close(io);
-    var buffer: [4096]u8 = undefined;
-    var file_writer = output.writer(io, &buffer);
-    run(allocator, io, parsed, stderr_writer, &file_writer.interface, false);
-    file_writer.flush() catch |err| std.log.err("failed to flush output file: {}", .{err});
+    run(allocator, io, parsed, stderr_writer, use_table and parsed.output == null, args_result == .repl);
 }

@@ -25,6 +25,44 @@ printf 'name,age\nAlice,30\n' | ./zig-out/bin/sql-pipe -S "$tmp" 'SELECT 1'
 rm -f "$tmp"
 SQL_PIPE_CASE_TEST_SAVE_SHORT_ALIAS
 
+run_case 'test_json_path_save_failures' <<'SQL_PIPE_CASE_JSON_PATH_SAVE'
+command -v python3 >/dev/null || { echo "python3 not available; skip"; exit 0; }
+python3 - <<'PY'
+import sqlite3
+import subprocess
+import tempfile
+from pathlib import Path
+
+with tempfile.TemporaryDirectory() as tmp:
+    db = Path(tmp, "data.db")
+    report = Path(tmp, "report.csv")
+    report.write_text("previous\n")
+    source = Path(tmp, "rows.json")
+    source.write_text('{"items":[{"x":1}]}')
+    cmd = ["./zig-out/bin/sql-pipe", "--no-stdin", "--save", db, "--output", report, "--json-path", "items"]
+
+    reader = sqlite3.connect(db)
+    reader.execute("PRAGMA journal_mode=DELETE")
+    reader.execute("CREATE TABLE old AS SELECT 42 AS x")
+    reader.execute("BEGIN")
+    reader.execute("SELECT * FROM old").fetchall()
+    result = subprocess.run([*cmd, source, "SELECT x FROM rows"], capture_output=True)
+    reader.close()
+    assert result.returncode == 3 and b"database is locked" in result.stderr, result
+    assert report.read_text() == "previous\n"
+
+    large = Path(tmp, "large.csv")
+    large.write_text("name\n" + ("x" * 1000 + "\n") * 5000)
+    source.write_text('{"other":[]}')
+    result = subprocess.run([*cmd, large, source, "SELECT 1"], capture_output=True)
+    assert result.returncode == 2 and b"not found" in result.stderr, result
+    assert not db.with_suffix(".db-journal").exists()
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as saved:
+        assert saved.execute("SELECT * FROM old").fetchall() == [(42,)]
+        assert saved.execute("SELECT name FROM sqlite_master").fetchall() == [("old",)]
+PY
+SQL_PIPE_CASE_JSON_PATH_SAVE
+
 run_case 'test_markdown_writes' <<'SQL_PIPE_CASE_TEST_MARKDOWN_WRITES'
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 sql() { ./zig-out/bin/sql-pipe --no-stdin --save "$d/q.db" "$@"; }

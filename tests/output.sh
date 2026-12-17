@@ -645,6 +645,18 @@ printf 'name\nAlice\n' \
     | ./zig-out/bin/sql-pipe -I csv --json-path data 'SELECT * FROM t' 2>/dev/null; test $? -ne 0
 SQL_PIPE_CASE_TEST_JSON_PATH_FORMAT_MISMATCH
 
+run_case 'global JSON path works in either file order' <<'SQL_PIPE_CASE_JSON_PATH_FILES'
+set -euo pipefail
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+printf '%s\n' '{"items":[{"id":1,"total":42}]}' > "$dir/orders.json"
+csv=tests/fixtures/customers.csv
+query='SELECT name, total FROM customers JOIN orders USING (id)'
+bin=./zig-out/bin/sql-pipe
+[ "$("$bin" --json-path items "$csv" "$dir/orders.json" "$query")" = Alice,42 ]
+[ "$("$bin" --json-path items "$dir/orders.json" "$csv" "$query")" = Alice,42 ]
+SQL_PIPE_CASE_JSON_PATH_FILES
+
 # Integration test 155a: Single file argument — query by table name
 run_case 'test_file_single' <<'SQL_PIPE_CASE_TEST_FILE_SINGLE'
 dir=$(mktemp -d)

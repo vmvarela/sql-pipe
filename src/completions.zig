@@ -82,11 +82,11 @@ fn generateBash(writer: *std.Io.Writer) !void {
         \\      --explain
         \\      --repl -r
         \\      --table --no-table
-         \\      --null-value
-         \\      --html-class
-         \\      --checksum
+        \\      --null-value
+        \\      --html-class
+        \\      --checksum
         \\      --param -p
-         \\      --completions
+        \\      --completions
         \\      --columns
         \\      --file -f
         \\      --help -h
@@ -114,7 +114,7 @@ fn generateZsh(writer: *std.Io.Writer) !void {
         \\  opts=(
         \\    '(-d --delimiter)'{-d+,--delimiter=}'[Input field delimiter]:delimiter:'
         \\    '--tsv[Tab-separated input alias]'
-        \\    '(-I --input-format)'{-I+,--input-format=}'[Input format]:format:(csv tsv json ndjson yaml xml)'
+        \\    '*'{-I+,--input-format=}'[Input format for the last URL or all inputs]:format:(csv tsv json ndjson yaml xml)'
         \\    '(-O --output-format)'{-O+,--output-format=}'[Output format]:format:(csv tsv json ndjson xml markdown html sql)'
         \\    '--json[Alias for --output-format json]'
         \\    '--sql-table=[SQL INSERT table name]:table name:'
@@ -122,7 +122,7 @@ fn generateZsh(writer: *std.Io.Writer) !void {
         \\    '--no-stdin[Do not read from stdin]'
         \\    '(-H --header)'{-H,--header}'[Print column names as first output row]'
         \\    '--max-rows=[Row limit]:rows:'
-        \\    '(-u --url)'{-u+,--url=}'[Fetch HTTP/HTTPS input (repeatable, NAME=URL)]:URL:'
+        \\    '*'{-u+,--url=}'[Fetch HTTP/HTTPS input (repeatable, NAME=URL)]:URL:'
         \\    '*--http-header=[HTTP request header for last --url]:header:'
         \\    '--max-body-size=[Maximum response body size for all --url]:bytes:'
         \\    '(-v --verbose)'{-v,--verbose}'[Force row count to stderr]'
@@ -137,7 +137,7 @@ fn generateZsh(writer: *std.Io.Writer) !void {
         \\    '--output=[Write results to file]:file:_files'
         \\    '--xml-root=[Root element name]:name:'
         \\    '--xml-row=[Row element name]:name:'
-        \\    '--json-path=[Path to JSON array]:path:'
+        \\    '*--json-path=[JSON array path for the last URL or global default]:path:'
         \\    '--disk[Use file-backed temp database]'
         \\    '(-S --save)'{-S+,--save=}'[Persist DB to file]:file:_files'
         \\    '--explain[Print query plan to stderr]'
@@ -196,7 +196,7 @@ fn generateFish(writer: *std.Io.Writer) !void {
         \\complete -c sql-pipe -l output -r -d "Write results to file"
         \\complete -c sql-pipe -l xml-root -r -d "Root element name for XML"
         \\complete -c sql-pipe -l xml-row -r -d "Row element name for XML"
-        \\complete -c sql-pipe -l json-path -r -d "Path to JSON array"
+        \\complete -c sql-pipe -l json-path -r -f -d "JSON array path for the last URL or global default"
         \\complete -c sql-pipe -l disk -d "Use file-backed temp database"
         \\complete -c sql-pipe -s S -l save -r -d "Use file as SQLite DB (persisted)"
         \\complete -c sql-pipe -l explain -d "Print query plan to stderr"

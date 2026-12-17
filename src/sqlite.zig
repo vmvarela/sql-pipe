@@ -86,6 +86,23 @@ pub fn literal(value: []const u8) Quoted {
 pub fn fatal(comptime fmt: []const u8, writer: *std.Io.Writer, code: ExitCode, args: anytype) noreturn {
     writer.print("error: " ++ fmt ++ "\n", args) catch |err| std.log.err("failed to write error: {}", .{err});
     writer.flush() catch |err| std.log.err("failed to flush: {}", .{err});
+    exitWithError(code);
+}
+
+var pending_import: ?*c.sqlite3 = null;
+
+pub fn beginImport(db: *c.sqlite3, writer: *std.Io.Writer) void {
+    execSql(db, "BEGIN", writer);
+    pending_import = db;
+}
+
+pub fn commitImport(db: *c.sqlite3, writer: *std.Io.Writer) void {
+    execSql(db, "COMMIT", writer);
+    pending_import = null;
+}
+
+fn exitWithError(code: ExitCode) noreturn {
+    if (pending_import) |db| _ = c.sqlite3_exec(db, "ROLLBACK", null, null, null);
     std.process.exit(@backingInt(code));
 }
 
@@ -162,11 +179,11 @@ pub fn prepareInsertStmt(
 }
 
 pub fn beginTransaction(db: *c.sqlite3, writer: *std.Io.Writer) void {
-    execSql(db, "BEGIN TRANSACTION", writer);
+    execSql(db, "SAVEPOINT input", writer);
 }
 
 pub fn commitTransaction(db: *c.sqlite3, writer: *std.Io.Writer) void {
-    execSql(db, "COMMIT", writer);
+    execSql(db, "RELEASE input", writer);
 }
 
 pub fn openDb(disk: bool, save_path: ?[:0]const u8, writer: *std.Io.Writer) *c.sqlite3 {
@@ -375,7 +392,7 @@ fn unknownParamFatal(
                 std.log.err("failed to write hint: {}", .{err});
     }
     writer.flush() catch |err| std.log.err("failed to flush: {}", .{err});
-    std.process.exit(@backingInt(ExitCode.sql_error));
+    exitWithError(.sql_error);
 }
 
 /// Print SQL error message with column context to stderr without exiting.
@@ -406,5 +423,5 @@ pub fn fatalSqlWithContext(
     writer: *std.Io.Writer,
 ) noreturn {
     printSqlError(allocator, db, table_name, errmsg, writer);
-    std.process.exit(@backingInt(ExitCode.sql_error));
+    exitWithError(.sql_error);
 }

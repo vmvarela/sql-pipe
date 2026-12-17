@@ -118,6 +118,11 @@ OPTIONS
 		Fetch HTTP or HTTPS input. Use *NAME=URL* for a custom table name.
 		Use *-I* after the URL to specify its input format.
 
+	*--json-path* <path>
+		Select a JSON array by dot-separated keys (e.g. *data.items*).
+		Before the first *--url*, set the default for JSON files, stdin and URLs.
+		After *--url*, override the path for that URL only.
+
 	*--http-header* <header>
 		Add an HTTP request header for *--url*, in *Key: Value* form. Repeat
 		this option to send multiple headers. Requests with headers do not follow

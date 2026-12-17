@@ -52,11 +52,11 @@ SQL_PIPE_CASE_TEST_NO_INFER
 run_case 'test_http_input' "$http_server" <<'SQL_PIPE_CASE_TEST_HTTP_INPUT'
 set -euo pipefail
 server="$0"
-port_file=$(mktemp)
-err_file=$(mktemp)
-rm -f "$port_file"
+dir=$(mktemp -d)
+port_file="$dir/port"
+err_file="$dir/err"
 "$server" "$port_file" & server_pid=$!
-cleanup() { kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; rm -f "$port_file" "$err_file"; }
+cleanup() { kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; rm -rf "$dir"; }
 trap cleanup EXIT
 for _ in $(seq 1 100); do [ -s "$port_file" ] && break; sleep 0.05; done
 [ -s "$port_file" ]
@@ -64,6 +64,39 @@ base="http://127.0.0.1:$(cat "$port_file")"
 bin=./zig-out/bin/sql-pipe
 [ "$("$bin" --url "$base/csv" 'SELECT name FROM url0')" = Ada ]
 [ "$("$bin" --url "$base/json" -I json 'SELECT name FROM url0')" = Ada ]
+[ "$("$bin" --url "$base/nested" -I json --json-path data.users 'SELECT name FROM url0')" = Ada ]
+join_json='SELECT name, total FROM users JOIN orders USING (id)'
+[ "$("$bin" --url "users=$base/nested" --json-path=data.users \
+    --url "orders=$base/nested" --json-path orders "$join_json")" = Ada,42 ]
+[ "$("$bin" --json-path data.users --url "orders=$base/nested" --json-path orders \
+    --url "users=$base/nested" -I json "$join_json")" = Ada,42 ]
+printf '%s\n' '{"items":[{"name":"Lin"}]}' | "$bin" -I json --json-path items \
+    --url "$base/nested" --json-path orders 'SELECT name, total FROM stdin, url0' | grep -qx Lin,42
+if "$bin" --url "$base/missing" --json-path data.users -I csv 'SELECT 1' 2>"$err_file"; then exit 1; fi
+grep -q -- '--json-path requires -I json' "$err_file"
+if "$bin" --url "$base/csv" --json-path items 'SELECT 1' 2>"$err_file"; then exit 1; fi
+grep -q -- '--json-path requires JSON input' "$err_file"
+saved=("$bin" --no-stdin --save "$dir/data.db")
+"${saved[@]}" 'CREATE TABLE existing AS SELECT 42 AS total'
+report="$dir/report.csv"
+echo previous > "$report"
+reject_path() {
+    local status=0
+    "${saved[@]}" --output "$report" "$@" 'SELECT name FROM url0' 2>"$err_file" || status=$?
+    [ "$status" -eq 1 ]
+    grep -q -- '--json-path requires' "$err_file"
+    [ "$(cat "$report")" = previous ]
+    [ ! -e "$dir/data.db-journal" ]
+    [ "$("${saved[@]}" "SELECT name FROM sqlite_master WHERE type = 'table'")" = existing ]
+}
+reject_path --json-path items --url "$base/csv"
+reject_path --json-path items --url "$base/csv" --url "$base/csv"
+reject_path --url "$base/csv" --url "$base/csv" --json-path items
+"${saved[@]}" --output "$report" --json-path orders --url "$base/csv" --url "$base/nested" 'SELECT name, total FROM url0, existing'
+[ "$(cat "$report")" = Ada,42 ]
+[ "$("${saved[@]}" 'SELECT total FROM url1')" = 42 ]
+[ "$("$bin" --json-path orders --url "users=$base/csv" --url "orders=$base/nested" "$join_json")" = Ada,42 ]
+[ "$("$bin" --json-path orders --url "orders=$base/nested" --url "users=$base/csv" "$join_json")" = Ada,42 ]
 [ "$("$bin" --url "$base/fallback.csv" 'SELECT name FROM url0')" = Ada ]
 [ "$("$bin" --url "$base/override" -I json 'SELECT name FROM url0')" = Ada ]
 [ "$("$bin" --url "$base/headers" --http-header 'X-Test: one' --http-header 'X-Other: two' 'SELECT name FROM url0')" = Ada ]

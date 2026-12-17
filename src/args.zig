@@ -27,6 +27,7 @@ pub const UrlInput = struct {
     url: []const u8,
     table_name: []const u8,
     format: ?InputFormat = null,
+    json_path: ?[]const u8 = null,
     headers: []const []const u8 = &.{},
 };
 
@@ -93,7 +94,6 @@ pub const ParsedArgs = struct {
     no_stdin: bool = false,
     delimiter: []const u8 = ",",
     input_format: InputFormat = .csv,
-    input_format_explicit: bool = false,
     output_format: OutputFormat = .csv,
     write_options: format.WriteOpts = .{},
     max_rows: ?usize = null,
@@ -111,6 +111,18 @@ pub const ParsedArgs = struct {
     max_body_size: usize = 100 * 1024 * 1024,
     sample_n: usize = 10,
     params: []const SqlParam = &.{},
+
+    pub fn hasLocalJson(self: ParsedArgs, include_stdin: bool) bool {
+        if (include_stdin and self.input_format == .json) return true;
+        for (self.files) |file| if (file.format == .json) return true;
+        return false;
+    }
+
+    pub fn hasJsonPath(self: ParsedArgs) bool {
+        if (self.json_path != null) return true;
+        for (self.urls) |url| if (url.json_path != null) return true;
+        return false;
+    }
 };
 
 pub const CompletionsShell = enum {
@@ -240,7 +252,8 @@ pub fn printUsage(writer: *std.Io.Writer) !void {
         \\                               Output format is inferred from the extension; -O overrides it
         \\  --xml-root <name>            Root element name for XML I/O (default: results)
         \\  --xml-row <name>             Row element name for XML I/O (default: row)
-        \\  --json-path <path>           Dot-separated path to the JSON array for -I json (e.g. results.items)
+        \\  --json-path <path>           Dot-separated path to a JSON array (e.g. results.items)
+        \\                               Applies to the preceding --url or sets the default before any URL
         \\  --disk                       Use a file-backed temp database instead of :memory:
         \\                               Enables processing datasets larger than available RAM
         \\                               Also sets PRAGMA temp_store = FILE for transient structures
@@ -266,10 +279,10 @@ pub fn printUsage(writer: *std.Io.Writer) !void {
         \\  -u, --url <url>              Fetch input data from HTTP/HTTPS URL (repeatable)
         \\                               Each URL becomes a table: url0, url1... or use NAME=URL
         \\                               Can combine with file arguments and stdin
-        \\  --input-format <fmt>         Override input format for the preceeding --url
+        \\  --input-format <fmt>         Override input format for the preceding --url
         \\                               csv (default), tsv, json, ndjson, xml, yaml, parquet
-        \\                               When used before any --url, sets global format for stdin
-        \\  --http-header <header>       Custom HTTP header for the preceeding --url (repeatable)
+        \\                               Before the first --url, sets the default for all inputs
+        \\  --http-header <header>       Custom HTTP header for the preceding --url (repeatable)
         \\                               Format: "Key: Value". Requests with headers don't follow redirects.
         \\                               Must appear after a --url flag
         \\  --max-body-size <bytes>      Maximum response body size for ALL --url (default: 104857600 = 100MB)
@@ -404,6 +417,7 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) (Pars
     var positional: std.ArrayList([]const u8) = .empty;
     defer positional.deinit(allocator);
     var params: std.ArrayList(SqlParam) = .empty;
+    var global_format: ?InputFormat = null;
     var urls: std.ArrayList(UrlInput) = .empty;
     var headers: std.ArrayList([]const u8) = .empty;
 
@@ -411,6 +425,7 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) (Pars
     while (remaining.len > 0) {
         const arg = remaining[0];
         const opt = Option.next(&remaining);
+        const last_url = if (urls.items.len == 0) null else &urls.items[urls.items.len - 1];
         if (std.mem.eql(u8, arg, "--")) {
             for (remaining) |path| try positional.append(allocator, path);
             break;
@@ -451,8 +466,6 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) (Pars
         } else if (opt.is("--xml-row")) {
             p.write_options.xml_row = try opt.value(error.MissingXmlFlagValue);
             p.xml_row_input = p.write_options.xml_row;
-        } else if (opt.is("--json-path")) {
-            p.json_path = try opt.value(error.MissingJsonFlagValue);
         } else if (opt.is("--save") or opt.is("-S")) {
             const path = try opt.value(error.InvalidSavePath);
             if (path.len == 0) return error.InvalidSavePath;
@@ -472,23 +485,22 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) (Pars
             if (p.query_file != null) return error.MultipleQueryFiles;
             p.query_file = path;
         } else if (opt.is("--url") or opt.is("-u")) {
-            const url = try opt.value(error.InvalidUrl);
-            try urls.append(allocator, try parseUrl(allocator, url, urls.items.len));
+            var url = try parseUrl(allocator, try opt.value(error.InvalidUrl), urls.items.len);
+            url.format = global_format;
+            try urls.append(allocator, url);
             headers = .empty;
         } else if (opt.is("--input-format") or opt.is("-I")) {
             const fmt = try InputFormat.parse(try opt.value(error.InvalidInputFormat));
-            if (urls.items.len > 0) {
-                urls.items[urls.items.len - 1].format = fmt;
-            } else {
-                p.input_format = fmt;
-                p.input_format_explicit = true;
-            }
+            if (last_url) |url| url.format = fmt else global_format = fmt;
+        } else if (opt.is("--json-path")) {
+            const path = try opt.value(error.MissingJsonFlagValue);
+            if (last_url) |url| url.json_path = path else p.json_path = path;
         } else if (opt.is("--http-header")) {
             const header = try opt.value(error.InvalidHttpHeader);
             if (!isValidHttpHeader(header)) return error.InvalidHttpHeader;
-            if (urls.items.len == 0) return error.UrlHeaderRequiresUrl;
+            const url = last_url orelse return error.UrlHeaderRequiresUrl;
             try headers.append(allocator, header);
-            urls.items[urls.items.len - 1].headers = headers.items;
+            url.headers = headers.items;
         } else if (opt.is("--max-body-size")) {
             p.max_body_size = try positive(try opt.value(error.InvalidMaxBodySize), error.InvalidMaxBodySize);
             body_size_set = true;
@@ -532,6 +544,7 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) (Pars
     if (p.output != null and !output_explicit)
         p.output_format = OutputFormat.fromExtension(p.output.?) orelse .csv;
     p.params = params.items;
+    p.input_format = global_format orelse .csv;
     p.urls = urls.items;
     const needs_query = !repl and inspect == null and p.query_file == null;
     const query = if (needs_query) positional.pop() else null;
@@ -542,7 +555,7 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) (Pars
         file.* = .{
             .path = path,
             .table_name = tableNameFromPath(path),
-            .format = if (p.input_format_explicit) p.input_format else InputFormat.fromExtension(path) orelse p.input_format,
+            .format = global_format orelse InputFormat.fromExtension(path) orelse .csv,
         };
         if ((try seen.getOrPut(file.table_name)).found_existing) return error.DuplicateTableName;
     }
@@ -593,7 +606,14 @@ fn validate(p: ParsedArgs, inspect: ?InspectMode, repl: bool, effective: InputFo
     if (effective == .xml or p.output_format == .xml) {
         if (!isValidXmlName(p.write_options.xml_root) or !isValidXmlName(p.write_options.xml_row)) return error.InvalidXmlName;
     }
-    if (p.json_path != null and effective != .json) return error.JsonPathRequiresJson;
+    const single_input = inspect == .columns or inspect == .validate or inspect == .sample;
+    var accepts_json_path = if (single_input) effective == .json else p.hasLocalJson(!p.no_stdin);
+    for (p.urls) |url| {
+        if (url.format == null or url.format == .json) {
+            accepts_json_path = true;
+        } else if (url.json_path != null) return error.JsonPathRequiresJson;
+    }
+    if (p.json_path != null and !accepts_json_path) return error.JsonPathRequiresJson;
     if (p.table_mode == .always and !delimited) return error.TableWithNonCsv;
     if (p.urls.len > 0 and inspect != null and inspect != .stats and inspect != .schema) return error.UrlIncompatibleMode;
     if (p.urls.len == 0 and body_size_set) return error.HttpFlagsRequireUrl;
