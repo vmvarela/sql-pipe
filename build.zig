@@ -155,6 +155,13 @@ pub fn build(b: *std.Build) void {
     unit_test_step.dependOn(&run_unit_tests.step);
     test_step.dependOn(unit_test_step);
 
+    const csv_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/csv.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    b.step("test-csv", "Run CSV reader unit tests").dependOn(&b.addRunArtifact(csv_tests).step);
+
     for ([_][]const u8{ "cli", "input", "output", "database", "repl", "fixtures" }) |name| {
         const script = b.addSystemCommand(&.{ "bash", b.fmt("tests/{s}.sh", .{name}) });
         if (std.mem.eql(u8, name, "input")) script.addArtifactArg(http_server);
