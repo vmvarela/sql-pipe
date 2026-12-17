@@ -51,9 +51,9 @@ test {
     _ = @import("parquet.zig");
 }
 
-fn openOutput(io: std.Io, parsed: args_mod.ParsedArgs, stderr_writer: *std.Io.Writer) std.Io.File {
-    const path = parsed.output orelse return std.Io.File.stdout();
-    return std.Io.Dir.cwd().createFile(io, path, .{}) catch |err|
+fn openOutput(io: std.Io, output: ?[]const u8, stderr_writer: *std.Io.Writer, options: std.Io.Dir.CreateFileOptions) std.Io.File {
+    const path = output orelse return std.Io.File.stdout();
+    return std.Io.Dir.cwd().createFile(io, path, options) catch |err|
         fatal("cannot create output file '{s}': {s}", stderr_writer, .usage, .{ path, @errorName(err) });
 }
 
@@ -68,18 +68,24 @@ fn run(
     const query = parsed.query;
     const has_json_path = parsed.hasJsonPath();
     const atomic_load = has_json_path and parsed.save_path != null;
-    const ready_output = if (has_json_path) null else openOutput(io, parsed, stderr_writer);
+    const ready_output = if (has_json_path) null else openOutput(io, parsed.output, stderr_writer, .{});
 
     const db = sqlite_mod.openDb(parsed.disk, parsed.save_path, stderr_writer);
     defer _ = c.sqlite3_close(db);
 
-    if (atomic_load) sqlite_mod.beginTransaction(db, stderr_writer);
+    if (atomic_load) sqlite_mod.beginImport(db, stderr_writer);
     const start_ts = std.Io.Timestamp.now(io, .awake);
     const total_rows = pipeline.loadPipelineInputs(allocator, io, db, parsed, stderr_writer);
 
-    const output = ready_output orelse openOutput(io, parsed, stderr_writer);
+    const output = ready_output orelse openOutput(io, parsed.output, stderr_writer, .{ .truncate = !atomic_load });
     defer if (parsed.output != null) output.close(io);
-    if (atomic_load) sqlite_mod.commitTransaction(db, stderr_writer);
+    if (atomic_load) {
+        const truncate = parsed.output != null and (output.stat(io) catch |err|
+            fatal("cannot stat output file: {s}", stderr_writer, .usage, .{@errorName(err)})).kind == .file;
+        sqlite_mod.commitImport(db, stderr_writer);
+        if (truncate) output.setLength(io, 0) catch |err|
+            fatal("cannot truncate output file: {s}", stderr_writer, .usage, .{@errorName(err)});
+    }
 
     var buffer: [4096]u8 = undefined;
     var writer = output.writer(io, &buffer);

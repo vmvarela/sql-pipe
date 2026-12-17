@@ -80,11 +80,6 @@ fn loadInput(
     };
 }
 
-fn invalidJsonPath(db: *c.sqlite3, writer: *std.Io.Writer, comptime message: []const u8, args: anytype) noreturn {
-    _ = c.sqlite3_close(db);
-    fatal(message, writer, .usage, args);
-}
-
 pub fn loadPipelineInputs(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -111,10 +106,10 @@ pub fn loadPipelineInputs(
 
         const input_format = url_input.format orelse fetch_result.format;
         if (url_input.json_path != null and input_format != .json)
-            invalidJsonPath(db, stderr_writer, "--json-path requires JSON input for '{s}', detected {s}", .{ url_input.table_name, @tagName(input_format) });
+            fatal("--json-path requires JSON input for '{s}', detected {s}", stderr_writer, .usage, .{ url_input.table_name, @tagName(input_format) });
         if (input_format == .json) needs_json = false;
         if (needs_json and i + 1 == parsed.urls.len)
-            invalidJsonPath(db, stderr_writer, "--json-path requires at least one JSON input", .{});
+            fatal("--json-path requires at least one JSON input", stderr_writer, .usage, .{});
 
         var options = parsed;
         options.json_path = url_input.json_path orelse parsed.json_path;

@@ -37,7 +37,6 @@ const prepareInsertStmt = sqlite_helpers.prepareInsertStmt;
 const beginTransaction = sqlite_helpers.beginTransaction;
 const commitTransaction = sqlite_helpers.commitTransaction;
 const fatal = sqlite_helpers.fatal;
-const ExitCode = sqlite_helpers.ExitCode;
 const sqlite_static = sqlite_helpers.sqlite_static;
 
 // ─── XML escaping ─────────────────────────────────────
@@ -273,10 +272,7 @@ pub const XmlParser = struct {
     }
 
     fn fatalAt(self: *const XmlParser, comptime fmt: []const u8, err_writer: *std.Io.Writer, args: anytype) noreturn {
-        err_writer.print("error: xml: line {d}, col {d}: ", .{ self.line, self.col }) catch |err| std.log.err("failed to write error: {}", .{err});
-        err_writer.print(fmt ++ "\n", args) catch |err| std.log.err("failed to write error: {}", .{err});
-        err_writer.flush() catch |err| std.log.err("failed to flush: {}", .{err});
-        std.process.exit(@intFromEnum(ExitCode.csv_error));
+        fatal("xml: line {d}, col {d}: " ++ fmt, err_writer, .csv_error, .{ self.line, self.col } ++ args);
     }
 
     // ─── Skip helpers ────────────────────────────────────
@@ -312,9 +308,7 @@ pub const XmlParser = struct {
     fn skipWsAndMisc(self: *XmlParser, err_writer: *std.Io.Writer) void {
         while (true) {
             self.skipWs();
-            if (self.startsWith("<!--")) self.skipComment(err_writer)
-            else if (self.startsWith("<?")) self.skipProcessingInstruction(err_writer)
-            else break;
+            if (self.startsWith("<!--")) self.skipComment(err_writer) else if (self.startsWith("<?")) self.skipProcessingInstruction(err_writer) else break;
         }
     }
 
