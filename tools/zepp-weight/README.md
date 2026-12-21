@@ -6,13 +6,40 @@ newest-first as CSV, a pretty table on a TTY, or JSON.
 ## Requirements
 
 - `sql-pipe` on `PATH`, or set `SQL_PIPE` to its path.
-- `ZEPP_TOKEN` (or its alias `ZEPP_APP_TOKEN`): the `apptoken` cookie value
-  from <https://user.huami.com/privacy2/index.html> (same source `zepp-life`
-  documents).
-- `ZEPP_USER_ID`: numeric Zepp user ID.
+- `ZEPP_TOKEN` (or its alias `ZEPP_APP_TOKEN`) and `ZEPP_USER_ID`. Both are
+  required unless `--fixture FILE` is used. Values are never printed by the
+  script. See below for how to obtain them.
 
-Both environment variables are required unless `--fixture FILE` is used.
-Values are never printed by the script.
+## Getting your credentials
+
+### `ZEPP_TOKEN` (the `apptoken` cookie)
+
+1. Open <https://user.huami.com/privacy2/index.html> and sign in with your
+   Zepp/Huami account (same source `zepp-life` documents).
+2. Open DevTools (F12) → **Application** (Chrome/Edge) or **Storage** (Firefox)
+   → **Cookies**, and copy the value of the `apptoken` cookie.
+
+### `ZEPP_USER_ID` (numeric, digits only)
+
+- **From the browser**: in the same signed-in session, open DevTools →
+  **Network** and look for a `userid` query parameter in the request URLs
+  (for example `band_data.json?userid=...`). Copy the digits.
+- **If you already use `zepp-life`** (`setup` in cloud mode): it stores both
+  values in your OS keyring under service `zepp-life-mcp`, accounts
+  `zepp_auth_token` and `zepp_auth_user_id`. On macOS:
+  `security find-generic-password -s zepp-life-mcp -a zepp_auth_user_id -w`
+  (swap the account name for the token). On Linux/Windows, look the service up
+  in your credential store (Secret Service / Credential Manager).
+- **From a local `zepp-life` database** (if you have synced before):
+  `zepp-life doctor --json` reports `database_path`; query the `user_id`
+  column (`sync_state` / `body_measurements`) with `sqlite3`.
+
+Tip: load them without leaving them in shell history:
+
+```sh
+read -rsp 'ZEPP_TOKEN: ' ZEPP_TOKEN; export ZEPP_TOKEN
+read -rsp 'ZEPP_USER_ID: ' ZEPP_USER_ID; export ZEPP_USER_ID
+```
 
 ## Data source
 
