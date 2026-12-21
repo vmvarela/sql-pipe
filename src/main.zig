@@ -46,6 +46,7 @@ test {
     _ = @import("xml.zig");
     _ = @import("loader.zig");
     _ = @import("format.zig");
+    _ = @import("http.zig");
     _ = @import("table.zig");
     _ = @import("visual.zig");
     _ = @import("parquet.zig");
