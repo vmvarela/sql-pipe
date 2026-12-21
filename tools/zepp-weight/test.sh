@@ -104,24 +104,24 @@ else
   fail "missing ZEPP_USER_ID error does not leak token value (status=$rc)"
 fi
 
-# Live mode offline: fake curl emits the fixture; ZEPP_APP_TOKEN alias is used.
+# Live mode offline: fake sql-pipe records args; ZEPP_APP_TOKEN alias is used.
 fake_bin=$(mktemp -d)
 trap 'rm -rf "$fake_bin"' EXIT
 {
   printf '#!/bin/sh\n'
-  printf 'printf "%%s\\n" "$@" > "%s/curl-args.txt"\n' "$fake_bin"
-  printf 'cat "%s"\n' "$fixture"
-} > "$fake_bin/curl"
-chmod +x "$fake_bin/curl"
-out=$(env -u ZEPP_TOKEN PATH="$fake_bin:$PATH" ZEPP_APP_TOKEN='sentinel-token-value' ZEPP_USER_ID='123456789' bash "$tool" 2>/dev/null)
+  printf 'printf "%%s\\n" "$@" > "%s/sqlpipe-args.txt"\n' "$fake_bin"
+  printf 'printf "%%s\\n" "x"\n'
+} > "$fake_bin/sql-pipe"
+chmod +x "$fake_bin/sql-pipe"
+out=$(env -u ZEPP_TOKEN SQL_PIPE="$fake_bin/sql-pipe" ZEPP_APP_TOKEN='sentinel-token-value' ZEPP_USER_ID='123456789' bash "$tool" 2>/dev/null)
 rc=$?
-if (( rc == 0 )) && [[ $out == "$expected" ]] \
-  && grep -q '^apptoken: sentinel-token-value$' "$fake_bin/curl-args.txt" \
-  && grep -q '^appPlatform: web$' "$fake_bin/curl-args.txt" \
-  && grep -q 'weightRecords?limit=200$' "$fake_bin/curl-args.txt"; then
-  pass "live mode via curl + ZEPP_APP_TOKEN alias (headers, url, stdin plumbing)"
+if (( rc == 0 )) \
+  && grep -Eq "^t=https://api-mifit\\.zepp\\.com/users/123456789/members/-1/weightRecords\\?limit=200$" "$fake_bin/sqlpipe-args.txt" \
+  && grep -q '^apptoken: sentinel-token-value$' "$fake_bin/sqlpipe-args.txt" \
+  && grep -q '^appPlatform: web$' "$fake_bin/sqlpipe-args.txt"; then
+  pass "live mode via --url + ZEPP_APP_TOKEN alias (headers, url, arg plumbing)"
 else
-  fail "live mode via curl + ZEPP_APP_TOKEN alias (status=$rc)"
+  fail "live mode via --url + ZEPP_APP_TOKEN alias (status=$rc)"
 fi
 
 if (( failures > 0 )); then

@@ -6,9 +6,6 @@ newest-first as CSV, a pretty table on a TTY, or JSON.
 ## Requirements
 
 - `sql-pipe` on `PATH`, or set `SQL_PIPE` to its path.
-- `curl` on `PATH` (live mode only): `sql-pipe`'s TLS client cannot complete
-  the ECDSA handshake with `api-mifit.zepp.com`, so the tool downloads with
-  `curl` and feeds the JSON to `sql-pipe` on stdin.
 - `ZEPP_TOKEN` (or its alias `ZEPP_APP_TOKEN`): the `apptoken` cookie value
   from <https://user.huami.com/privacy2/index.html> (same source `zepp-life`
   documents).
@@ -23,17 +20,16 @@ Values are never printed by the script.
 GET https://api-mifit.zepp.com/users/{userId}/members/-1/weightRecords?limit=200
 ```
 
-Request headers sent by `curl` (redirects are not followed):
+Request headers sent by `sql-pipe --url` (redirects are not followed when custom headers are present):
 
 ```
 apptoken: <ZEPP_TOKEN>
 appPlatform: web
-appname: com.xiaomi.hm.health
-Content-Type: application/json
-```
+appname: com.xiaomi.hm.health```
 
-The JSON is piped to `sql-pipe -I json --json-path items`, which then
-extracts the nested `summary` JSON text with `json_extract()`. The endpoint
+`sql-pipe` fetches the URL itself (`--url t=<url> -I json --json-path items
+--http-header ...`) and extracts the nested `summary` JSON text with
+`json_extract()`. The endpoint
 returns at most 200 records per request; there is no pagination, so older
 records beyond the latest 200 are not fetched. Cloud daily activity is not
 included.
@@ -92,7 +88,7 @@ tools/zepp-weight/test.sh
 
 ## Security warning
 
-The token is passed to `curl` as an `-H 'apptoken: ...'` argument,
+The token is passed to `sql-pipe` as a `--http-header 'apptoken: ...'` argument,
 so it is visible in the process list while the command runs and in shell
 command-line expansion/history if you put it on a command line. This is weaker
 than `zepp-life`'s keyring storage. Keep the token in the environment only, and

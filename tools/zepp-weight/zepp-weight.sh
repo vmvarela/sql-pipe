@@ -73,25 +73,15 @@ ORDER BY generatedTime DESC
 LIMIT CAST(:limit AS INTEGER)
 SQL
 
-# Fetch with curl, then feed sql-pipe on stdin: sql-pipe's TLS client cannot
-# complete the ECDSA handshake with api-mifit.zepp.com, curl can.
-payload=""
-if [[ -z $fixture ]]; then
-  command -v curl >/dev/null 2>&1 || die "curl is required in live mode but was not found on PATH"
-  url="https://api-mifit.zepp.com/users/${user_id}/members/-1/weightRecords?limit=200"
-  set +e
-  payload=$(curl -sS -f --max-time 30 \
-    -H "apptoken: $token" \
-    -H "appPlatform: web" \
-    -H "appname: com.xiaomi.hm.health" \
-    -H "Content-Type: application/json" \
-    "$url" 2>/dev/null)
-  curl_status=$?
-  set -e
-  (( curl_status == 0 )) || die "failed to fetch Zepp body measurements (curl exit $curl_status)"
-fi
-
 args=(-I json --json-path items)
+if [[ -z $fixture ]]; then
+  url="https://api-mifit.zepp.com/users/${user_id}/members/-1/weightRecords?limit=200"
+  args=(--url "t=$url" -I json --json-path items
+    --http-header "apptoken: $token"
+    --http-header "appPlatform: web"
+    --http-header "appname: com.xiaomi.hm.health"
+    --no-stdin)
+fi
 args+=(-p "limit=${limit:--1}")
 if [[ -n $from ]]; then args+=(-p "from=$from"); fi
 if [[ -n $to ]]; then args+=(-p "to=$to"); fi
@@ -105,7 +95,7 @@ set +e
 if [[ -n $fixture ]]; then
   output=$("$sql_pipe_bin" "${args[@]}" "$query" < "$fixture")
 else
-  output=$(printf '%s' "$payload" | "$sql_pipe_bin" "${args[@]}" "$query")
+  output=$("$sql_pipe_bin" "${args[@]}" "$query")
 fi
 status=$?
 set -e
