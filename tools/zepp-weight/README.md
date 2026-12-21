@@ -41,6 +41,10 @@ read -rsp 'ZEPP_TOKEN: ' ZEPP_TOKEN; export ZEPP_TOKEN
 read -rsp 'ZEPP_USER_ID: ' ZEPP_USER_ID; export ZEPP_USER_ID
 ```
 
+When run interactively on a TTY, the script also prompts for any missing
+credential (the token prompt hides input). If the Zepp API returns HTTP 401/403
+it suggests copying a fresh `apptoken` cookie.
+
 ## Data source
 
 ```
@@ -70,18 +74,27 @@ export ZEPP_USER_ID='123456789'
 tools/zepp-weight/zepp-weight.sh
 tools/zepp-weight/zepp-weight.sh --json
 tools/zepp-weight/zepp-weight.sh --from 2026-01-01 --to 2026-01-31
+tools/zepp-weight/zepp-weight.sh --days 7 --summary
 tools/zepp-weight/zepp-weight.sh --limit 10
 tools/zepp-weight/zepp-weight.sh --fixture tools/zepp-weight/fixture.json
+tools/zepp-weight/zepp-weight.sh --help
 ```
 
 Flags:
 
-- `--json`: output a JSON array.
+- `--json`: output a JSON array (or a JSON summary object with `--summary`).
+- `--summary`: aggregate the filtered records: count, period, min/avg/max
+  weight and latest measurement. Applies `--from`/`--to`/`--days`; ignores
+  `--limit`. Human output is plain lines; `--json` emits one JSON object.
 - `--from YYYY-MM-DD`, `--to YYYY-MM-DD`: inclusive UTC date range on
   `generatedTime`.
+- `--days N`: positive integer; start date is today minus `N-1` days (UTC), so
+  `--days 7` covers today and the previous 6 days. Cannot be combined with
+  `--from`.
 - `--limit N`: positive integer row limit (default: all returned rows, up to 200).
 - `--fixture FILE`: read a local `{ "items": [...] }` JSON file instead of the
   API (no credentials or network needed).
+- `-h`, `--help`: print usage and exit 0.
 
 ## Output fields
 
@@ -101,7 +114,8 @@ column `measured_at_utc`. The `summary` fields map as:
 | `muscleAge` | `metabolic_age` |
 
 Rows without a valid `summary` and `weight` are skipped. An empty result prints
-`No body measurements found.` in human mode and `[]` with `--json`.
+`No body measurements found.` in human mode and `[]` with `--json` (with
+`--summary --json`, a JSON object with `"records":0` and null values).
 
 ## Fixture and tests
 
