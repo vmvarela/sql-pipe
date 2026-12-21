@@ -143,7 +143,8 @@ fn inspectJson(self: Inspection, reader: *Reader) !void {
     defer parsed.deinit();
     const result = json.firstJsonObject(parsed.value, self.parsed.json_path, self.err);
     const first = result.first_obj orelse fatal("empty JSON array: cannot determine column names", self.err, .csv_error, .{});
-    try self.report(result.array.items.len, first.keys(), null);
+    if (first.count() == 0) fatal("first JSON object has no keys", self.err, .csv_error, .{});
+    try self.report(result.row_count, first.keys(), null);
 }
 
 fn inspectNdjson(self: Inspection, reader: *Reader) !void {

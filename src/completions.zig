@@ -137,7 +137,7 @@ fn generateZsh(writer: *std.Io.Writer) !void {
         \\    '--output=[Write results to file]:file:_files'
         \\    '--xml-root=[Root element name]:name:'
         \\    '--xml-row=[Row element name]:name:'
-        \\    '*--json-path=[JSON array path for the last URL or global default]:path:'
+        \\    '*--json-path=[JSON array or object path for the last URL or global default]:path:'
         \\    '--disk[Use file-backed temp database]'
         \\    '(-S --save)'{-S+,--save=}'[Persist DB to file]:file:_files'
         \\    '--explain[Print query plan to stderr]'
@@ -196,7 +196,7 @@ fn generateFish(writer: *std.Io.Writer) !void {
         \\complete -c sql-pipe -l output -r -d "Write results to file"
         \\complete -c sql-pipe -l xml-root -r -d "Root element name for XML"
         \\complete -c sql-pipe -l xml-row -r -d "Row element name for XML"
-        \\complete -c sql-pipe -l json-path -r -f -d "JSON array path for the last URL or global default"
+        \\complete -c sql-pipe -l json-path -r -f -d "JSON array or object path for the last URL or global default"
         \\complete -c sql-pipe -l disk -d "Use file-backed temp database"
         \\complete -c sql-pipe -s S -l save -r -d "Use file as SQLite DB (persisted)"
         \\complete -c sql-pipe -l explain -d "Print query plan to stderr"

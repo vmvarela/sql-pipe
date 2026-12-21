@@ -165,7 +165,7 @@ $ sql-pipe --url orders=https://example.com/orders.csv --http-header 'Authorizat
     'SELECT * FROM orders'
 ```
 
-Use `--json-path` to select a nested array of rows. Each URL can use a different path.
+Use `--json-path` to select a nested array of rows, or an object to load as a single row. Each URL can use a different path.
 
 ```sh
 $ sql-pipe --url users=https://example.com/users -I json --json-path data.users \
@@ -215,7 +215,7 @@ Carol,carol@example.com
 
 Pass `--null-value ''` for an empty string, `--null-value 'N/A'`, or any other label that better fits your downstream tool. Has no effect on JSON output (JSON always uses native `null`).
 
-For JSON and NDJSON input, pass `-I json` (reads an array of objects) or `-I ndjson` (one object per line). Column names are taken from the keys of the first object:
+For JSON and NDJSON input, pass `-I json` (reads an array of objects, or a single object as one row) or `-I ndjson` (one object per line). Column names are taken from the keys of the first object:
 
 ```sh
 $ printf '[{"name":"Alice","score":95},{"name":"Bob","score":72}]' \
@@ -410,7 +410,7 @@ diff <(sql-pipe --schema v1.csv) <(sql-pipe --schema v2.csv)
 | `--json` | Alias for `--output-format json` (mutually exclusive with `-H`) |
 | `--max-rows <n>` | Stop if more than `n` data rows are read (exit 1) |
 | `-u`, `--url <url>` | Fetch HTTP/HTTPS input as `url0`, `url1`, etc. Use `NAME=URL` for an explicit table name. |
-| `--json-path <path>` | Select a JSON array by dot-separated keys, e.g. `data.items`. Before the first `--url`, set the default for JSON files, stdin and URLs. After a URL, override only that URL’s path. |
+| `--json-path <path>` | Select a JSON array or object by dot-separated keys, e.g. `data.items`. Before the first `--url`, set the default for JSON files, stdin and URLs. After a URL, override only that URL’s path. |
 | `--http-header <header>` | Request header for `--url`, in `Key: Value` form. Repeat for multiple headers. Requests with headers do not follow redirects; headerless requests follow up to five. |
 | `--max-body-size <bytes>` | Maximum `--url` response body size (default: `104857600`, 100MB). |
 | `--validate` | Parse the entire input and print a summary (`OK: <n> rows, <m> columns (col TYPE, ...)`) to stdout. Exit 0 on success, exit 2 on parse error. No query required. Compatible with `--delimiter`, `--tsv`, `--no-type-inference`, `-I`/`--input-format` (csv, tsv, json, ndjson, yaml, xml). JSON/NDJSON/YAML/XML columns are reported as TEXT. |

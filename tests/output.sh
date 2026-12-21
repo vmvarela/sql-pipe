@@ -18,7 +18,8 @@ run_case() {
 }
 
 run_table_writes() {
-    local bin="$(pwd)/zig-out/bin/sql-pipe"
+    local bin
+    bin="$(pwd)/zig-out/bin/sql-pipe"
     local db mode output
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
@@ -619,10 +620,10 @@ printf '{"data":[{"name":"Alice"}]}' \
     | ./zig-out/bin/sql-pipe -I json --json-path missing 'SELECT * FROM t' 2>/dev/null; test $? -ne 0
 SQL_PIPE_CASE_TEST_JSON_PATH_MISSING_KEY
 
-# Integration test 136: --json-path targeting a non-array value exits non-zero
+# Integration test 136: --json-path targeting a scalar value exits non-zero
 run_case 'test_json_path_non_array' <<'SQL_PIPE_CASE_TEST_JSON_PATH_NON_ARRAY'
 printf '{"data":{"name":"Alice"}}' \
-    | ./zig-out/bin/sql-pipe -I json --json-path data 'SELECT * FROM t' 2>/dev/null; test $? -ne 0
+    | ./zig-out/bin/sql-pipe -I json --json-path data.name 'SELECT * FROM t' 2>/dev/null; test $? -ne 0
 SQL_PIPE_CASE_TEST_JSON_PATH_NON_ARRAY
 
 # Integration test 137: --json-path with --columns lists columns from nested array
@@ -631,6 +632,40 @@ result=$(printf '{"feed":{"entry":[{"title":"T1","link":"L1"}]}}' \
     | ./zig-out/bin/sql-pipe -I json --json-path feed.entry --columns)
 [ "$result" = "$(printf 'title\nlink')" ]
 SQL_PIPE_CASE_TEST_JSON_PATH_COLUMNS
+
+# Integration test 137a: root JSON object loads as a single row
+run_case 'test_json_root_object' <<'SQL_PIPE_CASE_TEST_JSON_ROOT_OBJECT'
+result=$(printf '{"id":7,"name":"Alice"}' \
+    | ./zig-out/bin/sql-pipe -I json 'SELECT id, name FROM t')
+[ "$result" = '7,Alice' ]
+SQL_PIPE_CASE_TEST_JSON_ROOT_OBJECT
+
+# Integration test 137b: --json-path targeting an object loads it as a single row
+run_case 'test_json_path_object' <<'SQL_PIPE_CASE_TEST_JSON_PATH_OBJECT'
+result=$(printf '{"data":{"name":"Alice"}}' \
+    | ./zig-out/bin/sql-pipe -I json --json-path data 'SELECT name FROM t')
+[ "$result" = 'Alice' ]
+SQL_PIPE_CASE_TEST_JSON_PATH_OBJECT
+
+# Integration test 137c: root scalar JSON exits non-zero
+run_case 'test_json_root_scalar' <<'SQL_PIPE_CASE_TEST_JSON_ROOT_SCALAR'
+printf '42' \
+    | ./zig-out/bin/sql-pipe -I json 'SELECT * FROM t' 2>/dev/null; test $? -ne 0
+SQL_PIPE_CASE_TEST_JSON_ROOT_SCALAR
+
+# Integration test 137d: nested values in a root object stay json_extract-able
+run_case 'test_json_root_object_extract' <<'SQL_PIPE_CASE_TEST_JSON_ROOT_OBJECT_EXTRACT'
+result=$(printf '{"id":1,"genres":[{"name":"Drama"}]}' \
+    | ./zig-out/bin/sql-pipe -I json "SELECT json_extract(genres, '\$[0].name') FROM t")
+[ "$result" = 'Drama' ]
+SQL_PIPE_CASE_TEST_JSON_ROOT_OBJECT_EXTRACT
+
+# Integration test 137e: --columns on a root object lists its keys
+run_case 'test_json_root_object_columns' <<'SQL_PIPE_CASE_TEST_JSON_ROOT_OBJECT_COLUMNS'
+result=$(printf '{"id":7,"name":"Alice"}' \
+    | ./zig-out/bin/sql-pipe -I json --columns)
+[ "$result" = "$(printf 'id\nname')" ]
+SQL_PIPE_CASE_TEST_JSON_ROOT_OBJECT_COLUMNS
 
 # Integration test 138: --json-path with --validate parses nested JSON array and prints summary
 run_case 'test_json_path_validate' <<'SQL_PIPE_CASE_TEST_JSON_PATH_VALIDATE'

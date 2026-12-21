@@ -252,7 +252,7 @@ pub fn printUsage(writer: *std.Io.Writer) !void {
         \\                               Output format is inferred from the extension; -O overrides it
         \\  --xml-root <name>            Root element name for XML I/O (default: results)
         \\  --xml-row <name>             Row element name for XML I/O (default: row)
-        \\  --json-path <path>           Dot-separated path to a JSON array (e.g. results.items)
+        \\  --json-path <path>           Dot-separated path to a JSON array or object (e.g. results.items)
         \\                               Applies to the preceding --url or sets the default before any URL
         \\  --disk                       Use a file-backed temp database instead of :memory:
         \\                               Enables processing datasets larger than available RAM
