@@ -71,6 +71,26 @@ jobs:
       - name: Build
         run: zig build -Dbundle-sqlite=true -Doptimize=ReleaseSafe
 
+      - name: zepp-weight tool tests
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          SQL_PIPE: ${{ github.workspace }}/zig-out/bin/sql-pipe
+        run: bash tools/zepp-weight/test.sh
+
+      - name: Shellcheck zepp-weight scripts
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            if [[ "$RUNNER_OS" == "Linux" ]]; then
+              sudo apt-get update && sudo apt-get install -y shellcheck
+            else
+              brew install shellcheck
+            fi
+          fi
+          shellcheck tools/zepp-weight/zepp-weight.sh tools/zepp-weight/test.sh
+
       - name: Unit tests
         run: zig build unit-test -Dbundle-sqlite=true
 

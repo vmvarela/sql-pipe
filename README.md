@@ -131,7 +131,7 @@ scoop bucket add vmvarela https://github.com/vmvarela/scoop-bucket
 scoop install sql-pipe
 ```
 
-To build from source (requires [Zig 0.17+](https://ziglang.org/download/)):
+To build from source (requires [Zig 0.17.1+](https://ziglang.org/download/)):
 
 ```sh
 git clone https://github.com/vmvarela/sql-pipe
@@ -487,6 +487,10 @@ error: no such column: amout
 ```
 
 ## Recipes
+
+### Shell tools built on sql-pipe
+
+- **[zepp-weight](tools/zepp-weight/)**: bash tool demonstrating `--url` with HTTP headers, `--json-path`, `json_extract()` and named parameters. Prints Zepp body measurements newest-first; includes a synthetic fixture and offline checks.
 
 **Multi-file join:**
 
