@@ -26,6 +26,8 @@ export TMDB_API_KEY='...'
 tools/streamfind/streamfind.sh "Dune: Part Two"
 tools/streamfind/streamfind.sh --country US "Dune"
 tools/streamfind/streamfind.sh --media tv "Severance"
+tools/streamfind/streamfind.sh --id 693134
+tools/streamfind/streamfind.sh --media tv --id 95396
 tools/streamfind/streamfind.sh --all "Dune"
 tools/streamfind/streamfind.sh --json "Dune: Part Two"
 tools/streamfind/streamfind.sh --fixture "Dune: Part Two"
@@ -36,6 +38,8 @@ Flags:
 
 - `-c`, `--country CC`: two-letter country code (default `ES`), uppercased.
 - `--media movie|tv`: media type (default `movie`).
+- `--id ID`: TMDB id to query directly instead of searching. Digits only;
+  cannot be combined with a title query. Skips the search and picker.
 - `--all`: list up to `--limit` search matches instead of picking one. No
   interactive picker.
 - `--limit N`: positive integer, maximum matches for `--all` (default `3`).
@@ -53,11 +57,14 @@ a terminal the first result is used.
 
 ## How it works
 
-1. **Search**: one `sql-pipe --url` call to `/3/search/{movie|tv}?query=...`
-   with `-I json --json-path results` and the `Authorization: Bearer` header.
-   `sql-pipe` runs the SELECT that trims the release date to a 4-digit year.
-2. **Providers**: for the picked title, four separate `sql-pipe --url` calls
-   to `/3/{movie|tv}/{id}/watch/providers?watch_region=CC`, one per offer
+1. **Search** (or **Details** with `--id`): one `sql-pipe --url` call to
+   `/3/search/{movie|tv}?query=...` with `-I json --json-path results`, or
+   `/3/{movie|tv}/{id}` as a root JSON object with no `--json-path`, and the
+   `Authorization: Bearer` header. `sql-pipe` runs the SELECT that trims the
+   release date to a 4-digit year. With `--id` the returned `id` must match
+   the requested one.
+2. **Providers**: for the picked title (or requested id), four separate
+   `sql-pipe --url` calls to `/3/{movie|tv}/{id}/watch/providers?watch_region=CC`, one per offer
    type (`flatrate`, `free`, `rent`, `buy`), each with
    `--json-path results.CC.<type>`.
 3. `sql-pipe` dedupes and orders providers per type by TMDB
@@ -99,9 +106,9 @@ in CSV mode, and `[]` in JSON mode.
 - The API key is passed to `sql-pipe` as a `--http-header` argument, so it is
   visible in the process list while the command runs. Keep it in the
   environment only and treat this tool as personal use.
-- **`--id` mode is not supported**: TMDB detail endpoints return a root JSON
-  object, which the `sql-pipe` JSON loader rejects (it loads arrays / objects
-  via `--json-path`). Use title search instead.
+- **`--id` mode** queries TMDB details directly (no search, no picker);
+  the details endpoint returns a root JSON object, which the `sql-pipe`
+  loader accepts as a single row.
 
 ## Attribution
 
@@ -118,6 +125,9 @@ This product uses the TMDB API but is not endorsed or certified by TMDB.
   result, only US offers, so `--all` shows no ES offers for it. Fixture mode
   looks for `<fixture-dir>/<id>/providers.json` before falling back to
   `<fixture-dir>/providers.json`.
+- `fixtures/details.json`: root JSON object used by `--id` (id `999999`,
+  title `Fixture Movie`, release date `2024-05-01`); its providers come from
+  the default `fixtures/providers.json` since there is no `999999/` override.
 - `fixtures/empty-search/search.json`: empty results array.
 - `fixtures/no-offers/search.json` + `providers.json`: only US offers, so ES
   has none.

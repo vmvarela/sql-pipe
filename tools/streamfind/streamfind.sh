@@ -12,6 +12,7 @@ Find where a movie or TV show is available to stream via TMDB.
 Options:
   -c, --country CC       ISO 3166-1 two-letter country code (default: ES).
       --media TYPE       movie or tv (default: movie).
+      --id ID            TMDB id to query directly instead of searching.
       --all              List up to --limit matches instead of picking one.
       --limit N          Maximum matches for --all (default: 3).
       --json             Output a JSON array of offers.
@@ -67,6 +68,7 @@ json_mode=0
 fixture=0
 fixture_dir=''
 query=''
+id=''
 
 while (( $# )); do
   case "$1" in
@@ -82,6 +84,11 @@ while (( $# )); do
     --media)
       (( $# >= 2 )) || die "missing value for $1"
       media=$2
+      shift 2
+      ;;
+    --id)
+      (( $# >= 2 )) || die "missing value for $1"
+      id=$2
       shift 2
       ;;
     --all)
@@ -128,14 +135,21 @@ done
 country=$(printf '%s' "$country" | tr '[:lower:]' '[:upper:]')
 [[ $media == movie || $media == tv ]] || die "--media must be movie or tv"
 [[ $limit =~ ^[1-9][0-9]*$ ]] || die "--limit must be a positive integer"
-[[ -n $query ]] || die "missing title query (try --help)"
+[[ -z $id || $id =~ ^[0-9]+$ ]] || die "--id must be digits only"
+[[ -z $id || -z $query ]] || die "--id cannot be combined with a search query"
+[[ -n $query || -n $id ]] || die "missing title query (try --help)"
 
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 if (( fixture )); then
   [[ -n $fixture_dir ]] || fixture_dir="$script_dir/fixtures"
   [[ -d $fixture_dir ]] || die "fixture directory not readable: $fixture_dir"
-  [[ -f $fixture_dir/search.json && -r $fixture_dir/search.json ]] \
-    || die "fixture file not readable: $fixture_dir/search.json"
+  if [[ -n $id ]]; then
+    [[ -f $fixture_dir/details.json && -r $fixture_dir/details.json ]] \
+      || die "fixture file not readable: $fixture_dir/details.json"
+  else
+    [[ -f $fixture_dir/search.json && -r $fixture_dir/search.json ]] \
+      || die "fixture file not readable: $fixture_dir/search.json"
+  fi
 fi
 
 key=''
@@ -161,6 +175,42 @@ trap 'rm -f "$err_file"' EXIT
 human_mode=0
 if (( ! json_mode )) && [[ -t 1 ]]; then human_mode=1; fi
 
+if [[ -n $id ]]; then
+  if [[ $media == movie ]]; then
+    details_query="SELECT id, title, COALESCE(substr(release_date,1,4),'') AS year FROM details"
+  else
+    details_query="SELECT id, name AS title, COALESCE(substr(first_air_date,1,4),'') AS year FROM details"
+  fi
+  if (( fixture )); then
+    set +e
+    details_out=$("$sql_pipe_bin" -I json --null-value '' -O tsv "$fixture_dir/details.json" "$details_query" 2>"$err_file")
+    status=$?
+    set -e
+    if (( status != 0 )); then
+      if [[ -s $err_file ]]; then cat "$err_file" >&2; fi
+      die "failed to read details from fixture: $fixture_dir/details.json"
+    fi
+  else
+    set +e
+    details_out=$("$sql_pipe_bin" --no-stdin --url "details=https://api.themoviedb.org/3/${media}/${id}" -I json --http-header "Authorization: Bearer $key" --null-value '' -O tsv "$details_query" 2>"$err_file")
+    status=$?
+    set -e
+    if (( status != 0 )); then
+      if grep -Eq 'HTTP (401|403)' "$err_file"; then
+        die "TMDB_API_KEY was rejected (HTTP 401/403): check your key at https://www.themoviedb.org/settings/api"
+      fi
+      if [[ -s $err_file ]]; then cat "$err_file" >&2; fi
+      die "failed to fetch details from TMDB"
+    fi
+  fi
+  IFS=$'\t' read -r did dtitle dyear <<< "$details_out"
+  [[ -n $did ]] || die "empty details response"
+  [[ $did == "$id" ]] || die "details id mismatch"
+  ids=("$did")
+  titles=("$dtitle")
+  years=("$dyear")
+  count=1
+else
 if (( fixture )); then
   search_table=search
 else
@@ -216,6 +266,7 @@ while IFS=$'\t' read -r rid rtitle ryear; do
   years[count]=$ryear
   count=$((count + 1))
 done <<< "$search_out"
+fi
 
 if (( count == 0 )); then
   if (( json_mode )); then
@@ -227,7 +278,10 @@ if (( count == 0 )); then
 fi
 
 selected=()
-if (( all_mode )); then
+if [[ -n $id ]]; then
+  selected[0]=0
+  sel_count=1
+elif (( all_mode )); then
   sel_count=$count
   if (( limit < sel_count )); then sel_count=$limit; fi
   i=0

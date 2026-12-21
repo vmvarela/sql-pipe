@@ -132,6 +132,47 @@ else
   fail "--all prints blocks rank order with no-offers line (status=$rc, out='$out')"
 fi
 
+# --fixture-dir reads DIR/details.json (root object); providers fall back to
+# the default fixtures/providers.json because 999999 has no per-id override.
+run_tty --fixture-dir "$fixtures" --id 999999
+if (( rc == 0 )) && [[ $out == *'Fixture Movie (2024)'* ]] && [[ $out == *'Stream: Netflix'* ]]; then
+  pass "--id fixture human output"
+else
+  fail "--id fixture human output (status=$rc, out='$out')"
+fi
+
+err=$(bash "$tool" --fixture --id 999999 Dune 2>&1 >/dev/null </dev/null)
+rc=$?
+if (( rc != 0 )) && [[ $err == *'--id cannot be combined with a search query'* ]]; then
+  pass "--id with query rejected"
+else
+  fail "--id with query rejected (status=$rc, err='$err')"
+fi
+
+err=$(bash "$tool" --fixture --id abc 2>&1 >/dev/null </dev/null)
+rc=$?
+if (( rc != 0 )) && [[ $err == *'--id'* ]]; then
+  pass "non-numeric --id rejected"
+else
+  fail "non-numeric --id rejected (status=$rc, err='$err')"
+fi
+
+out=$(bash "$tool" --fixture --id 999999 --json </dev/null 2>/dev/null)
+rc=$?
+if command -v python3 >/dev/null 2>&1; then
+  if (( rc == 0 )) && printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d)==4; assert all(r["tmdb_id"]==999999 for r in d); assert d[0]["title"]=="Fixture Movie"; assert d[0]["year"]==2024'; then
+    pass "--id --json emits rows with requested tmdb_id"
+  else
+    fail "--id --json emits rows with requested tmdb_id (status=$rc, out='$out')"
+  fi
+else
+  if (( rc == 0 )) && [[ $out == *'"tmdb_id":999999'* && $out == *'"title":"Fixture Movie"'* ]]; then
+    pass "--id --json emits rows with requested tmdb_id"
+  else
+    fail "--id --json emits rows with requested tmdb_id (status=$rc, out='$out')"
+  fi
+fi
+
 err=$(bash "$tool" --fixture --country E1 Dune 2>&1 >/dev/null </dev/null)
 rc=$?
 if (( rc != 0 )) && [[ $err == *'--country'* ]]; then
