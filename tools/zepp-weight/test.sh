@@ -88,7 +88,7 @@ else
   fail "empty range --json emits [] (status=$rc)"
 fi
 
-err=$(env -u ZEPP_TOKEN -u ZEPP_USER_ID bash "$tool" 2>&1 >/dev/null)
+err=$(env -u ZEPP_TOKEN -u ZEPP_APP_TOKEN -u ZEPP_USER_ID bash "$tool" 2>&1 >/dev/null)
 rc=$?
 if (( rc != 0 )) && [[ $err == *"ZEPP_TOKEN"* ]]; then
   pass "missing ZEPP_TOKEN names the variable"
@@ -96,12 +96,32 @@ else
   fail "missing ZEPP_TOKEN names the variable (status=$rc)"
 fi
 
-err=$(env -u ZEPP_USER_ID ZEPP_TOKEN='sentinel-token-value' bash "$tool" 2>&1 >/dev/null)
+err=$(env -u ZEPP_USER_ID -u ZEPP_APP_TOKEN ZEPP_TOKEN='sentinel-token-value' bash "$tool" 2>&1 >/dev/null)
 rc=$?
 if (( rc != 0 )) && [[ $err == *"ZEPP_USER_ID"* ]] && [[ $err != *'sentinel-token-value'* ]]; then
   pass "missing ZEPP_USER_ID error does not leak token value"
 else
   fail "missing ZEPP_USER_ID error does not leak token value (status=$rc)"
+fi
+
+# Live mode offline: fake curl emits the fixture; ZEPP_APP_TOKEN alias is used.
+fake_bin=$(mktemp -d)
+trap 'rm -rf "$fake_bin"' EXIT
+{
+  printf '#!/bin/sh\n'
+  printf 'printf "%%s\\n" "$@" > "%s/curl-args.txt"\n' "$fake_bin"
+  printf 'cat "%s"\n' "$fixture"
+} > "$fake_bin/curl"
+chmod +x "$fake_bin/curl"
+out=$(env -u ZEPP_TOKEN PATH="$fake_bin:$PATH" ZEPP_APP_TOKEN='sentinel-token-value' ZEPP_USER_ID='123456789' bash "$tool" 2>/dev/null)
+rc=$?
+if (( rc == 0 )) && [[ $out == "$expected" ]] \
+  && grep -q '^apptoken: sentinel-token-value$' "$fake_bin/curl-args.txt" \
+  && grep -q '^appPlatform: web$' "$fake_bin/curl-args.txt" \
+  && grep -q 'weightRecords?limit=200$' "$fake_bin/curl-args.txt"; then
+  pass "live mode via curl + ZEPP_APP_TOKEN alias (headers, url, stdin plumbing)"
+else
+  fail "live mode via curl + ZEPP_APP_TOKEN alias (status=$rc)"
 fi
 
 if (( failures > 0 )); then

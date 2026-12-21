@@ -39,9 +39,9 @@ if [[ -n $limit && ! $limit =~ ^[1-9][0-9]*$ ]]; then die "--limit must be a pos
 if [[ -n $fixture ]]; then
   if [[ ! -f $fixture || ! -r $fixture ]]; then die "fixture file not readable: $fixture"; fi
 else
-  token=${ZEPP_TOKEN:-}
+  token=${ZEPP_TOKEN:-${ZEPP_APP_TOKEN:-}}
   user_id=${ZEPP_USER_ID:-}
-  [[ -n $token ]] || die "ZEPP_TOKEN is not set"
+  [[ -n $token ]] || die "ZEPP_TOKEN (or ZEPP_APP_TOKEN) is not set"
   [[ -n $user_id ]] || die "ZEPP_USER_ID is not set"
   [[ $user_id =~ ^[0-9]+$ ]] || die "ZEPP_USER_ID must be digits only"
 fi
@@ -73,17 +73,25 @@ ORDER BY generatedTime DESC
 LIMIT CAST(:limit AS INTEGER)
 SQL
 
-args=()
-if [[ -n $fixture ]]; then
-  args+=(-I json --json-path items)
-else
-  url="https://api-mifit.zepp.com/users/${ZEPP_USER_ID}/members/-1/weightRecords?limit=200"
-  args+=(--url "t=$url" -I json --json-path items
-    --http-header "apptoken: $ZEPP_TOKEN"
-    --http-header "appPlatform: web"
-    --http-header "appname: com.xiaomi.hm.health"
-    --no-stdin)
+# Fetch with curl, then feed sql-pipe on stdin: sql-pipe's TLS client cannot
+# complete the ECDSA handshake with api-mifit.zepp.com, curl can.
+payload=""
+if [[ -z $fixture ]]; then
+  command -v curl >/dev/null 2>&1 || die "curl is required in live mode but was not found on PATH"
+  url="https://api-mifit.zepp.com/users/${user_id}/members/-1/weightRecords?limit=200"
+  set +e
+  payload=$(curl -sS -f --max-time 30 \
+    -H "apptoken: $token" \
+    -H "appPlatform: web" \
+    -H "appname: com.xiaomi.hm.health" \
+    -H "Content-Type: application/json" \
+    "$url" 2>/dev/null)
+  curl_status=$?
+  set -e
+  (( curl_status == 0 )) || die "failed to fetch Zepp body measurements (curl exit $curl_status)"
 fi
+
+args=(-I json --json-path items)
 args+=(-p "limit=${limit:--1}")
 if [[ -n $from ]]; then args+=(-p "from=$from"); fi
 if [[ -n $to ]]; then args+=(-p "to=$to"); fi
@@ -93,17 +101,14 @@ elif [[ -t 1 ]]; then
   args+=(--table)
 fi
 
+set +e
 if [[ -n $fixture ]]; then
-  set +e
   output=$("$sql_pipe_bin" "${args[@]}" "$query" < "$fixture")
-  status=$?
-  set -e
 else
-  set +e
-  output=$("$sql_pipe_bin" "${args[@]}" "$query")
-  status=$?
-  set -e
+  output=$(printf '%s' "$payload" | "$sql_pipe_bin" "${args[@]}" "$query")
 fi
+status=$?
+set -e
 if (( status != 0 )); then exit "$status"; fi
 
 if (( json_mode )); then
