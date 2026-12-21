@@ -490,6 +490,7 @@ error: no such column: amout
 
 ### Shell tools built on sql-pipe
 
+- **[llm-price-compare](tools/llm-price-compare/)** estimates monthly text token costs from OpenRouter's public catalog. Filter by context window, tool calling, image input, provider and budget. Includes a sample catalog and offline tests.
 - **[zepp-weight](tools/zepp-weight/)**: bash tool demonstrating `--url` with HTTP headers, `--json-path`, `json_extract()` and named parameters. Prints Zepp body measurements newest-first; includes a synthetic fixture and offline checks.
 - **[live-dashboard](tools/live-dashboard/)**: bash tool that polls the USGS earthquake GeoJSON feed with `--url`/`--json-path` and writes a self-refreshing HTML table; includes a synthetic fixture, offline checks and a local-server demo.
 

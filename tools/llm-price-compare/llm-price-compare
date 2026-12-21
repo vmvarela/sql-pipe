@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+die() { printf 'llm-price-compare: %s\n' "$1" >&2; exit 1; }
+
+usage() {
+  cat <<'HELP'
+Usage: llm-price-compare [OPTIONS]
+
+Rank OpenRouter models by estimated monthly text token cost in USD.
+
+  --input N          Monthly input tokens (default 1M)
+  --output N         Monthly output tokens (default 1M)
+  --context N        Minimum context window per request (default 0)
+  --provider LIST    Comma-separated model ID prefixes, e.g. openai,anthropic
+  --tools            Require tool calling
+  --vision           Require image input
+  --budget USD       Maximum estimated monthly cost, inclusive
+  --limit N          Maximum results (default 20)
+  --json             Print JSON instead of Markdown
+  --fixture FILE     Read an OpenRouter catalog from FILE or - for stdin
+  -h, --help         Show this help
+
+Token counts accept whole numbers with optional K or M (1000 or 1000000).
+Set SQL_PIPE to select the sql-pipe executable.
+HELP
+}
+
+# Expand by appending zeros so leading zeros never trigger Bash octal arithmetic.
+tokens() {
+  [[ $2 =~ ^([0-9]+)([KkMm]?)$ ]] || die "$1 expects a token count such as 128K or 5M"
+  local n=${BASH_REMATCH[1]}
+  case "${BASH_REMATCH[2]}" in
+    [Kk]) n+="000" ;;
+    [Mm]) n+="000000" ;;
+  esac
+  (( ${#n} <= 15 )) || die "$1 is too large"
+  printf '%s' "$n"
+}
+
+input=1000000
+output=1000000
+context=0
+providers=''
+tools=0
+vision=0
+budget=''
+limit=20
+format=md
+fixture=''
+
+while (( $# )); do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --tools) tools=1 ;;
+    --vision) vision=1 ;;
+    --json) format=json ;;
+    --input|--output|--context|--provider|--budget|--limit|--fixture)
+      [[ -n ${2:-} && $2 != --* ]] || die "missing value for $1"
+      case "$1" in
+        --input) input=$(tokens "$1" "$2") ;;
+        --output) output=$(tokens "$1" "$2") ;;
+        --context) context=$(tokens "$1" "$2") ;;
+        --provider)
+          [[ $2 =~ ^[[:alnum:]~_.-]+(,[[:alnum:]~_.-]+)*$ ]] || die "invalid --provider list"
+          providers=$2 ;;
+        --budget)
+          [[ $2 =~ ^[0-9]+([.][0-9]+)?$ ]] || die "--budget expects a non-negative USD amount"
+          budget=$2 ;;
+        --limit)
+          [[ $2 =~ ^[1-9][0-9]{0,8}$ ]] || die "--limit expects a positive integer up to 999999999"
+          limit=$2 ;;
+        --fixture) fixture=$2 ;;
+      esac
+      shift ;;
+    *) die "unknown option: $1 (try --help)" ;;
+  esac
+  shift
+done
+
+sql_pipe=${SQL_PIPE:-sql-pipe}
+command -v "$sql_pipe" >/dev/null || die "cannot find $sql_pipe (set SQL_PIPE or check PATH)"
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+url=https://openrouter.ai/api/v1/models
+
+# Name the URL table t so the same SQL works for stdin and saved catalogs.
+compare() {
+  "$sql_pipe" "$@" -I json --json-path data -O "$format" \
+    -p input="$input" -p output="$output" -p context="$context" \
+    -p providers="$providers" -p tools="$tools" -p vision="$vision" \
+    -p budget="$budget" -p limit="$limit" -f "$script_dir/compare.sql"
+}
+
+if [[ $fixture == - ]]; then
+  compare
+elif [[ -n $fixture ]]; then
+  [[ -f $fixture && -r $fixture ]] || die "cannot read fixture: $fixture"
+  compare < "$fixture"
+elif [[ -n ${https_proxy:-${HTTPS_PROXY:-}} ]] && command -v curl >/dev/null; then
+  # sql-pipe's native HTTPS client opens a direct connection.
+  curl -fsS "$url" | compare
+else
+  compare --no-stdin --url "t=$url"
+fi

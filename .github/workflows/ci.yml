@@ -85,6 +85,13 @@ jobs:
           SQL_PIPE: ${{ github.workspace }}/zig-out/bin/sql-pipe
         run: bash tools/live-dashboard/test.sh
 
+      - name: llm-price-compare tool tests
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          SQL_PIPE: ${{ github.workspace }}/zig-out/bin/sql-pipe
+        run: bash tools/llm-price-compare/test.sh
+
       - name: Shellcheck shell tool scripts
         if: runner.os != 'Windows'
         shell: bash
@@ -97,6 +104,7 @@ jobs:
             fi
           fi
           shellcheck tools/zepp-weight/zepp-weight.sh tools/zepp-weight/test.sh tools/live-dashboard/poll.sh tools/live-dashboard/test.sh
+          shellcheck tools/llm-price-compare/llm-price-compare tools/llm-price-compare/test.sh
 
       - name: Unit tests
         run: zig build unit-test -Dbundle-sqlite=true
