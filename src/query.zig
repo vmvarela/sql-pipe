@@ -93,14 +93,12 @@ fn aligned(self: Query) bool {
 fn writeResults(self: Query, stmt: ?*c.sqlite3_stmt) !void {
     if (!self.checksum) return self.render(stmt, self.out);
 
-    var buffer = Writer.Allocating.init(self.allocator);
-    defer buffer.deinit();
-    try self.render(stmt, &buffer.writer);
-    const bytes = buffer.writer.buffered();
-    var hash: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(bytes, &hash, .{});
-    try self.out.writeAll(bytes);
-    try self.err.print("checksum: {s}\n", .{std.fmt.bytesToHex(hash, .lower)});
+    var buffer: [4096]u8 = undefined;
+    var output = self.out.hashed(std.crypto.hash.sha2.Sha256.init(.{}), &buffer);
+    try self.render(stmt, &output.writer);
+    try output.writer.flush();
+    try self.out.flush();
+    try self.err.print("checksum: {s}\n", .{std.fmt.bytesToHex(output.hasher.finalResult(), .lower)});
     try self.err.flush();
 }
 
