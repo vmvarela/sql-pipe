@@ -1,0 +1,32 @@
+{
+  "data": [
+    {
+      "id": "atlas/vision", "context_length": 128000,
+      "pricing": {"prompt": "0.0000001", "completion": "0.0000004"},
+      "architecture": {"input_modalities": ["text", "image"]},
+      "supported_parameters": ["temperature", "tools"]
+    },
+    {
+      "id": "atlas/mini", "context_length": 32000,
+      "pricing": {"prompt": "5e-8", "completion": "0.0000002"},
+      "architecture": {"input_modalities": ["text"]},
+      "supported_parameters": ["tools"]
+    },
+    {
+      "id": "nova/chat", "context_length": 1000000,
+      "pricing": {"prompt": "0.0000001", "completion": "0.0000004", "request": "0"},
+      "architecture": {"input_modalities": ["text"]},
+      "supported_parameters": ["temperature"]
+    },
+    {
+      "id": "atlas-labs/free", "context_length": 256000,
+      "pricing": {"prompt": "0", "completion": "0"},
+      "architecture": {"input_modalities": ["text", "image"]},
+      "supported_parameters": ["tool_choice"]
+    },
+    {"id": "skip/router", "context_length": 9000, "pricing": {"prompt": "-1", "completion": "-1"}},
+    {"id": "skip/missing", "context_length": 9000, "pricing": {"prompt": "0"}},
+    {"id": "skip/unknown", "context_length": 9000, "pricing": {"prompt": "N/A", "completion": "0"}},
+    {"id": "skip/request", "context_length": 9000, "pricing": {"prompt": "0", "completion": "0", "request": "0.02"}}
+  ]
+}
