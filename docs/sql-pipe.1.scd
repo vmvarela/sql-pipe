@@ -278,19 +278,16 @@ OPTIONS
 
 	*--checksum*
 		Compute the SHA-256 hash of the result set and print it to standard
-		error as *checksum: <hash>*. The hash covers only stdout output (the
-		result set), not stderr messages. Works with all output formats,
+		error as *checksum: <hash>*. The hash covers the result bytes written
+		to stdout or *--output*, not stderr messages. Works with all formats,
 		*--output*, *--disk*, *--save*, *--repl*, *--explain*, and
 		*--verbose*. Skipped in inspect modes (*--columns*, *--validate*,
 		*--sample*, *--stats*, *--schema*) since they do not produce result
 		sets.
 
-		The entire result set is buffered in memory to compute the checksum.
-		For very large result sets, this may consume significant RAM.
-		Add a *LIMIT* clause to your query to bound the result size.
-		*--max-rows* caps input rows, not output rows. Note:
-		*--checksum* defeats *--disk* — the result set always buffers in
-		RAM regardless of database backing.
+		The checksum is computed as output is written, without buffering the
+		full result for hashing. If the query or output fails, partial output
+		may remain, but no checksum is printed for that result.
 
 	*-r, --repl*
 		Enter an interactive REPL (read-eval-print loop) after loading

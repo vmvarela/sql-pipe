@@ -1214,4 +1214,24 @@ checksum_case schema absent $'name,age\nAlice,30\n' __NO_EXPECTED_OUTPUT__ --che
 checksum_case help help '' __NO_EXPECTED_OUTPUT__
 checksum_case completions completions '' __NO_EXPECTED_OUTPUT__
 
+run_case 'test_checksum_streaming' <<'SQL_PIPE_CASE_TEST_CHECKSUM_STREAMING'
+set -eu
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+bin=./zig-out/bin/sql-pipe
+rows='WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<4096)'
+query="$rows SELECT printf('%0256d',n) FROM seq"
+"$bin" --no-stdin --disk "$query" >"$dir/plain"
+"$bin" --no-stdin --disk --checksum --output "$dir/checked.csv" "$query" 2>"$dir/err"
+cmp "$dir/plain" "$dir/checked.csv"
+grep -Fxq "checksum: $(sha256sum "$dir/plain" | cut -d ' ' -f1)" "$dir/err"
+
+if "$bin" --no-stdin --disk --checksum "$rows SELECT CASE n WHEN 4096 THEN abs(-9223372036854775808) ELSE printf('%0256d',n) END FROM seq" >"$dir/partial" 2>"$dir/err"; then
+    exit 1
+fi
+test -s "$dir/partial"
+grep -q 'integer overflow' "$dir/err"
+! grep -q '^checksum:' "$dir/err"
+SQL_PIPE_CASE_TEST_CHECKSUM_STREAMING
+
 run_table_writes
