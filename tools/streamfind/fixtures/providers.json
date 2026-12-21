@@ -1,0 +1,34 @@
+{
+  "id": 693134,
+  "results": {
+    "ES": {
+      "link": "https://www.themoviedb.org/movie/693134/watch?region=ES",
+      "flatrate": [
+        {
+          "provider_id": 8,
+          "provider_name": "Netflix",
+          "display_priority": 0
+        }
+      ],
+      "rent": [
+        {
+          "provider_id": 2,
+          "provider_name": "Apple TV",
+          "display_priority": 1
+        },
+        {
+          "provider_id": 10,
+          "provider_name": "Prime Video",
+          "display_priority": 0
+        }
+      ],
+      "buy": [
+        {
+          "provider_id": 2,
+          "provider_name": "Apple TV",
+          "display_priority": 0
+        }
+      ]
+    }
+  }
+}

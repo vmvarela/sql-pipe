@@ -78,6 +78,13 @@ jobs:
           SQL_PIPE: ${{ github.workspace }}/zig-out/bin/sql-pipe
         run: bash tools/zepp-weight/test.sh
 
+      - name: streamfind tool tests
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          SQL_PIPE: ${{ github.workspace }}/zig-out/bin/sql-pipe
+        run: bash tools/streamfind/test.sh
+
       - name: live-dashboard tool tests
         if: runner.os != 'Windows'
         shell: bash
@@ -96,7 +103,7 @@ jobs:
               brew install shellcheck
             fi
           fi
-          shellcheck tools/zepp-weight/zepp-weight.sh tools/zepp-weight/test.sh tools/live-dashboard/poll.sh tools/live-dashboard/test.sh
+          shellcheck tools/zepp-weight/zepp-weight.sh tools/zepp-weight/test.sh tools/streamfind/streamfind.sh tools/streamfind/test.sh tools/live-dashboard/poll.sh tools/live-dashboard/test.sh
 
       - name: Unit tests
         run: zig build unit-test -Dbundle-sqlite=true

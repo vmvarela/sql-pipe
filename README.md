@@ -491,6 +491,7 @@ error: no such column: amout
 ### Shell tools built on sql-pipe
 
 - **[zepp-weight](tools/zepp-weight/)**: bash tool demonstrating `--url` with HTTP headers, `--json-path`, `json_extract()` and named parameters. Prints Zepp body measurements newest-first; includes a synthetic fixture and offline checks.
+- **[streamfind](tools/streamfind/)**: bash tool demonstrating chained `--url` calls with bearer auth and per-type `--json-path` queries against the TMDB API. Shows where a movie or TV show streams, rents or buys in a country; includes synthetic fixtures and offline checks.
 - **[live-dashboard](tools/live-dashboard/)**: bash tool that polls the USGS earthquake GeoJSON feed with `--url`/`--json-path` and writes a self-refreshing HTML table; includes a synthetic fixture, offline checks and a local-server demo.
 
 **Multi-file join:**

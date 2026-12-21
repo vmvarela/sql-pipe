@@ -1,0 +1,17 @@
+{
+  "page": 1,
+  "results": [
+    {
+      "id": 693134,
+      "title": "Dune: Part Two",
+      "release_date": "2024-02-27"
+    },
+    {
+      "id": 514,
+      "title": "Dune",
+      "release_date": "1984-12-01"
+    }
+  ],
+  "total_pages": 1,
+  "total_results": 2
+}
