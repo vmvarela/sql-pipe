@@ -1,0 +1,46 @@
+{
+  "features": [
+    {
+      "type": "Feature",
+      "id": "synthetic-1",
+      "properties": {
+        "mag": 5.1,
+        "place": "Testville",
+        "time": 1704067200000,
+        "url": "https://example.com/earthquakes/synthetic-1"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [0.0, 0.0, 10.0]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "synthetic-2",
+      "properties": {
+        "mag": 4.8,
+        "place": "Faketown",
+        "time": 1704153600000,
+        "url": "https://example.com/earthquakes/synthetic-2"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [0.0, 0.0, 10.0]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "synthetic-3",
+      "properties": {
+        "mag": 2.0,
+        "place": "Sampleburg",
+        "time": 1704240000000,
+        "url": "https://example.com/earthquakes/synthetic-3"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [0.0, 0.0, 10.0]
+      }
+    }
+  ]
+}
