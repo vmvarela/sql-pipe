@@ -1,0 +1,46 @@
+{
+  "items": [
+    {
+      "generatedTime": 1704067200,
+      "summary": {
+        "weight": 70.5,
+        "bmi": 22.1,
+        "fatRate": 15.2,
+        "muscleRate": 41.3,
+        "bodyWaterRate": 58.1,
+        "boneMass": 2.8,
+        "visceralFat": 6,
+        "metabolism": 1650,
+        "muscleAge": 30
+      }
+    },
+    {
+      "generatedTime": 1704240000.25,
+      "summary": {
+        "weight": 69.8,
+        "bmi": 21.9,
+        "fatRate": 14.8,
+        "muscleRate": 41.8,
+        "bodyWaterRate": 58.6,
+        "boneMass": 2.9,
+        "visceralFat": 5,
+        "metabolism": 1680,
+        "muscleAge": 29
+      }
+    },
+    {
+      "generatedTime": 1704153600,
+      "summary": {
+        "weight": 70.1,
+        "bmi": 22.0,
+        "fatRate": 15.0,
+        "muscleRate": 41.5,
+        "bodyWaterRate": 58.3,
+        "boneMass": 2.85,
+        "visceralFat": 5.5,
+        "metabolism": 1665,
+        "muscleAge": 30
+      }
+    }
+  ]
+}

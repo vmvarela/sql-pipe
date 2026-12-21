@@ -488,6 +488,10 @@ error: no such column: amout
 
 ## Recipes
 
+### Shell tools built on sql-pipe
+
+- **[zepp-weight](tools/zepp-weight/)**: bash tool demonstrating `--url` with HTTP headers, `--json-path`, `json_extract()` and named parameters. Prints Zepp body measurements newest-first; includes a synthetic fixture and offline checks.
+
 **Multi-file join:**
 
 ```sh
