@@ -73,14 +73,14 @@ pub fn readLine(
 /// bindJsonValue(allocator, stmt, col_idx, value, deferred_allocs) → void
 ///
 /// Pre:  stmt is a prepared statement; col_idx ≥ 1
-///       deferred_allocs collects allocations that must outlive sqlite3_step
+///       deferred_allocs collects allocations to keep alive until the bindings are cleared
 /// Post: value is bound to parameter col_idx:
 ///         .null           → sqlite3_bind_null
 ///         .bool           → sqlite3_bind_int64  (1 / 0)
 ///         .integer        → sqlite3_bind_int64
 ///         .float          → sqlite3_bind_double
-///         .number_string  → sqlite3_bind_text  (STATIC; arena owns the string)
-///         .string         → sqlite3_bind_text  (STATIC; arena owns the string)
+///         .number_string  → sqlite3_bind_text  (STATIC; caller owns the string)
+///         .string         → sqlite3_bind_text  (STATIC; caller owns the string)
 ///         .array/.object  → sqlite3_bind_text  (JSON-serialised; owned by deferred_allocs)
 ///       error.BindFailed on any sqlite3_bind_* failure
 pub fn bindJsonValue(
@@ -112,10 +112,12 @@ pub fn bindJsonValue(
                 return error.BindFailed;
         },
         .array, .object => {
-            // Serialise to JSON text; defer free must happen AFTER sqlite3_step, so we
-            // hand the allocation to the caller via deferred_allocs.
+            // Keep the serialized text alive until the caller clears the binding.
             const serialized = try std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(value, .{})});
-            try deferred_allocs.append(allocator, serialized);
+            deferred_allocs.append(allocator, serialized) catch |err| {
+                allocator.free(serialized);
+                return err;
+            };
             if (c.sqlite3_bind_text(stmt, col_idx, serialized.ptr, @intCast(serialized.len), sqlite_static) != c.SQLITE_OK)
                 return error.BindFailed;
         },
@@ -127,8 +129,8 @@ pub fn bindJsonValue(
 /// Pre:  stmt is a prepared INSERT with cols.len parameters, ready for reset
 ///       cols is the ordered list of column names used to look up values in obj
 ///       obj is a JSON object
-/// Post: each column in cols is bound to the corresponding value in obj
-///       (SQL NULL when the key is absent); sqlite3_step returned SQLITE_DONE
+/// Post: each column in cols was inserted from obj (SQL NULL when the key is absent);
+///       parameter bindings are cleared on success and error
 ///       error.BindFailed / error.StepFailed on SQLite errors
 pub fn insertRowFromJson(
     allocator: std.mem.Allocator,
@@ -137,11 +139,11 @@ pub fn insertRowFromJson(
     obj: std.json.ObjectMap,
 ) (error{ BindFailed, StepFailed } || std.mem.Allocator.Error)!void {
     _ = c.sqlite3_reset(stmt);
-    _ = c.sqlite3_clear_bindings(stmt);
 
-    // Collect serialized array/object strings so they outlive sqlite3_step.
     var deferred_allocs: std.ArrayList([]u8) = .empty;
     defer {
+        // SQLITE_STATIC values must outlive their bindings, not just sqlite3_step.
+        _ = c.sqlite3_clear_bindings(stmt);
         for (deferred_allocs.items) |s| allocator.free(s);
         deferred_allocs.deinit(allocator);
     }
@@ -156,6 +158,36 @@ pub fn insertRowFromJson(
     }
 
     if (c.sqlite3_step(stmt) != c.SQLITE_DONE) return error.StepFailed;
+}
+
+test "JSON insert clears parameter bindings on success and SQL error" {
+    const allocator = std.testing.allocator;
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, "{\"name\":\"Ada\"}", .{});
+    defer parsed.deinit();
+
+    var db: ?*c.sqlite3 = null;
+    defer _ = c.sqlite3_close(db);
+    try std.testing.expectEqual(c.SQLITE_OK, c.sqlite3_open(":memory:", &db));
+    try std.testing.expectEqual(c.SQLITE_OK, c.sqlite3_exec(db, "CREATE TABLE t (name TEXT UNIQUE)", null, null, null));
+
+    var stmt: ?*c.sqlite3_stmt = null;
+    defer _ = c.sqlite3_finalize(stmt);
+    try std.testing.expectEqual(c.SQLITE_OK, c.sqlite3_prepare_v2(db, "INSERT INTO t VALUES (?1)", -1, &stmt, null));
+
+    for (0..2) |attempt| {
+        const result = insertRowFromJson(allocator, stmt.?, &.{"name"}, parsed.value.object);
+        if (attempt == 0) {
+            try result;
+        } else {
+            try std.testing.expectError(error.StepFailed, result);
+            try std.testing.expectEqual(c.SQLITE_CONSTRAINT, c.sqlite3_errcode(db));
+        }
+
+        const expanded = c.sqlite3_expanded_sql(stmt);
+        defer c.sqlite3_free(expanded);
+        try std.testing.expect(expanded != null);
+        try std.testing.expectEqualStrings("INSERT INTO t VALUES (NULL)", std.mem.span(expanded));
+    }
 }
 
 /// navigateJsonPath(value, path, stderr_writer) → std.json.Value
