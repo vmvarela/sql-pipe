@@ -72,7 +72,7 @@ jobs:
         run: zig build -Dbundle-sqlite=true -Doptimize=ReleaseSafe
 
       - name: Test PyPI wheel installation
-        uses: vmvarela/package-distribution/.github/actions/smoke-wheel@84b0c4ae2eb1b6ed0e40a2bb1f84e9b729948275
+        uses: vmvarela/package-distribution/.github/actions/smoke-wheel@186e110155aad9ff89b442a7ba6b241a8b9eb582
         with:
           project: sql-pipe
           binary: ${{ runner.os == 'Windows' && 'zig-out/bin/sql-pipe.exe' || 'zig-out/bin/sql-pipe' }}
