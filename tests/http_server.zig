@@ -42,11 +42,30 @@ fn serve(io: std.Io, stream: std.Io.net.Stream, redirect_target_hits: *usize) !v
     @memcpy(path, request_path);
     var saw_x_test = false;
     var saw_x_other = false;
+    const expected_header_sequence = [_][]const u8{
+        "X-Test: inline-first",
+        "X-Test: first-file",
+        "X-Other: first-file-extra",
+        "X-Test: inline-second",
+        "X-Test: second-file",
+    };
+    var header_sequence_index: usize = 0;
+    var header_sequence_valid = true;
     while (try reader.interface.takeDelimiter('\n')) |raw_line| {
         const line = std.mem.trimEnd(u8, raw_line, "\r");
         if (line.len == 0) break;
         saw_x_test = saw_x_test or std.ascii.eqlIgnoreCase(line, "X-Test: one");
         saw_x_other = saw_x_other or std.ascii.eqlIgnoreCase(line, "X-Other: two");
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        const name = line[0..colon];
+        if (std.ascii.eqlIgnoreCase(name, "X-Test") or std.ascii.eqlIgnoreCase(name, "X-Other")) {
+            if (header_sequence_index >= expected_header_sequence.len or
+                !std.ascii.eqlIgnoreCase(line, expected_header_sequence[header_sequence_index]))
+            {
+                header_sequence_valid = false;
+            }
+            header_sequence_index += 1;
+        }
     }
 
     var write_buffer: [1024]u8 = undefined;
@@ -59,6 +78,13 @@ fn serve(io: std.Io, stream: std.Io.net.Stream, redirect_target_hits: *usize) !v
     if (std.mem.eql(u8, path, "/fallback.csv")) return respond(&writer.interface, "200 OK", "application/octet-stream", "name\nAda\n");
     if (std.mem.eql(u8, path, "/override")) return respond(&writer.interface, "200 OK", "text/csv", "[{\"name\":\"Ada\"}]");
     if (std.mem.eql(u8, path, "/headers")) return respond(&writer.interface, if (saw_x_test and saw_x_other) "200 OK" else "401 Unauthorized", "text/csv", "name\nAda\n");
+    if (std.mem.eql(u8, path, "/no-headers")) return respond(&writer.interface, if (saw_x_test or saw_x_other) "401 Unauthorized" else "200 OK", "text/csv", "name\nNoHeader\n");
+    if (std.mem.eql(u8, path, "/header-sequence")) return respond(
+        &writer.interface,
+        if (header_sequence_valid and header_sequence_index == expected_header_sequence.len) "200 OK" else "401 Unauthorized",
+        "text/csv",
+        "name\nAda\n",
+    );
     if (std.mem.eql(u8, path, "/redirect")) return redirect(&writer.interface, "/csv");
     if (std.mem.eql(u8, path, "/redirect-with-header")) return redirect(&writer.interface, "/redirect-target");
     if (std.mem.eql(u8, path, "/redirect-target")) {

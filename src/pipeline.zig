@@ -93,6 +93,7 @@ pub fn loadPipelineInputs(
     for (parsed.urls, 0..) |url_input, i| {
         var http_status: ?u16 = null;
         const fetch_result = http_mod.fetchUrl(allocator, io, url_input.url, url_input.headers, parsed.max_body_size, &http_status) catch |err| switch (err) {
+            error.HttpHeaderFileFailed => fatal("HTTP header file is unreadable or exceeds 64 KiB", stderr_writer, .usage, .{}),
             error.InvalidUrl => fatal("invalid URL: {s}", stderr_writer, .usage, .{url_input.url}),
             error.InvalidHttpHeader => fatal("invalid --http-header value", stderr_writer, .usage, .{}),
             error.UrlFetchFailed => if (http_status) |status|

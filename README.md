@@ -160,9 +160,18 @@ Each `--url` creates a table named by its position, starting with `url0`. Use `N
 
 ```sh
 $ sql-pipe --url 'https://example.com/orders.csv?page=2' 'SELECT * FROM url0'
-$ sql-pipe --url orders=https://example.com/orders.csv --http-header 'Authorization: Bearer token' \
+$ sql-pipe --url orders=https://example.com/orders.csv --http-header @headers.txt \
     'SELECT * FROM orders'
 ```
+
+Use `--http-header @PATH` for credentials so the process arguments contain only
+the path, not the header values. Keep the file private. It must contain at
+least one header, with one `Key: Value` pair per line, and be no larger than
+64 KiB. Blank lines are ignored. File and inline headers can be mixed in order
+for the preceding URL.
+On supported systems, `@/dev/fd/3` can point to an inherited descriptor; `@-`
+does not read headers from stdin. Requests with custom headers never follow
+redirects.
 
 Use `--json-path` to select a nested array of rows. Each URL can use a different path.
 
@@ -410,7 +419,7 @@ diff <(sql-pipe --schema v1.csv) <(sql-pipe --schema v2.csv)
 | `--max-rows <n>` | Stop if more than `n` data rows are read (exit 1) |
 | `-u`, `--url <url>` | Fetch HTTP/HTTPS input as `url0`, `url1`, etc. Use `NAME=URL` for an explicit table name. |
 | `--json-path <path>` | Select a JSON array by dot-separated keys, e.g. `data.items`. Before the first `--url`, set the default for JSON files, stdin and URLs. After a URL, override only that URL’s path. |
-| `--http-header <header>` | Request header for `--url`, in `Key: Value` form. Repeat for multiple headers. Requests with headers do not follow redirects; headerless requests follow up to five. |
+| `--http-header <header>` | Request header for the preceding `--url`, in `Key: Value` or `@PATH` form (one header per line, up to 64 KiB per file). Repeat to combine both forms. Requests with headers do not follow redirects; headerless requests follow up to five. |
 | `--max-body-size <bytes>` | Maximum `--url` response body size (default: `104857600`, 100MB). |
 | `--validate` | Parse the entire input and print a summary (`OK: <n> rows, <m> columns (col TYPE, ...)`) to stdout. Exit 0 on success, exit 2 on parse error. No query required. Compatible with `--delimiter`, `--tsv`, `--no-type-inference`, `-I`/`--input-format` (csv, tsv, json, ndjson, yaml, xml). JSON/NDJSON/YAML/XML columns are reported as TEXT. |
 | `--columns` | **Deprecated.** Use `--inspect columns` instead. Read the input header, print each column name on its own line, and exit 0. Supports CSV, TSV, JSON, NDJSON, YAML, and XML input. With `-v`/`--verbose`, also shows the inferred type per column (`name INTEGER`). Respects `--delimiter` and `--tsv`. Mutually exclusive with a query argument. |

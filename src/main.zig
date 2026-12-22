@@ -67,9 +67,9 @@ fn run(
     repl: bool,
 ) void {
     const query = parsed.query;
-    const has_json_path = parsed.hasJsonPath();
-    const atomic_load = has_json_path and parsed.save_path != null;
-    const ready_output = if (has_json_path) null else openOutput(io, parsed.output, stderr_writer, .{});
+    const defer_output = parsed.hasJsonPath() or (parsed.output != null and parsed.hasHttpHeaderFile());
+    const atomic_load = defer_output and parsed.save_path != null;
+    const ready_output = if (defer_output) null else openOutput(io, parsed.output, stderr_writer, .{});
 
     const db = sqlite_mod.openDb(parsed.disk, parsed.save_path, stderr_writer);
     defer _ = c.sqlite3_close(db);
