@@ -2,8 +2,8 @@
 //!
 //! Input
 //! ─────
-//!   loadJsonArray    — read all of `reader` as a JSON array of objects,
-//!                      create table `t` in `db`, and insert every row.
+//!   loadJsonInput    — read all of `reader` as a JSON array of objects or
+//!                      one root object, create table `t` in `db`, and insert every row.
 //!   loadNdjsonInput  — stream `reader` line-by-line as NDJSON objects,
 //!                      create table `t` in `db`, and insert every row.
 //!
@@ -186,51 +186,55 @@ pub fn navigateJsonPath(
     return current;
 }
 
-/// Result of firstJsonObject, providing both the resolved array and its first object.
+/// Borrowed rows selected from the parsed JSON value and their first object.
 pub const FirstJsonResult = struct {
-    array: std.json.Array,
+    rows: []const std.json.Value,
     first_obj: ?std.json.ObjectMap,
 };
 
-/// Navigate a parsed JSON value to the target array and return the array and its first object.
-/// Returns `first_obj = null` for empty arrays. Fatals if the path doesn't resolve to an array of objects.
+/// Navigate a parsed JSON value to an array, or borrow its root object as one row.
+/// `--json-path` always requires an array. Returns `first_obj = null` for empty arrays.
 pub fn firstJsonObject(
-    parsed_value: std.json.Value,
+    parsed_value: *const std.json.Value,
     json_path: ?[]const u8,
     stderr_writer: *std.Io.Writer,
 ) FirstJsonResult {
     const target: std.json.Value = if (json_path) |path|
-        navigateJsonPath(parsed_value, path, stderr_writer)
+        navigateJsonPath(parsed_value.*, path, stderr_writer)
     else
-        parsed_value;
+        parsed_value.*;
 
-    const array = switch (target) {
-        .array => |a| a,
+    const rows: []const std.json.Value = if (json_path == null and target == .object) single: {
+        if (target.object.keys().len == 0)
+            fatal("first JSON object has no keys", stderr_writer, .csv_error, .{});
+        break :single @as(*const [1]std.json.Value, @ptrCast(parsed_value));
+    } else switch (target) {
+        .array => |a| a.items,
         else => if (json_path) |path|
             fatal("--json-path '{s}': resolved to a non-array value; expected an array of objects", stderr_writer, .csv_error, .{path})
         else
-            fatal("JSON input must be an array of objects", stderr_writer, .csv_error, .{}),
+            fatal("JSON input must be an object or an array of objects", stderr_writer, .csv_error, .{}),
     };
-    if (array.items.len == 0) return .{ .array = array, .first_obj = null };
+    if (rows.len == 0) return .{ .rows = rows, .first_obj = null };
 
-    const first_obj = switch (array.items[0]) {
+    const first_obj = switch (rows[0]) {
         .object => |o| o,
         else => fatal("JSON array elements must be objects", stderr_writer, .csv_error, .{}),
     };
-    return .{ .array = array, .first_obj = first_obj };
+    return .{ .rows = rows, .first_obj = first_obj };
 }
 
 // ─── Input loading ────────────────────────────────────
 
-/// loadJsonArray(allocator, reader, db, table_name, max_rows, json_path, stderr_writer) → usize
+/// loadJsonInput(allocator, reader, db, table_name, max_rows, json_path, stderr_writer) → usize
 ///
 /// Pre:  reader is positioned at the start of a JSON document
 ///       db is an open, empty SQLite database
 /// Post: table is created with TEXT columns derived from the first object's keys;
-///       all elements of the JSON array are inserted as rows
+///       all array elements or the root object are inserted as rows
 ///       result = number of rows inserted
 ///       aborts the process on any parse, I/O, or SQL error
-pub fn loadJsonArray(
+pub fn loadJsonInput(
     allocator: std.mem.Allocator,
     reader: *std.Io.Reader,
     db: *c.sqlite3,
@@ -249,9 +253,8 @@ pub fn loadJsonArray(
         fatal("failed to parse JSON input", stderr_writer, .csv_error, .{});
     defer parsed.deinit();
 
-    const fj = firstJsonObject(parsed.value, json_path, stderr_writer);
+    const fj = firstJsonObject(&parsed.value, json_path, stderr_writer);
     const first_obj = fj.first_obj orelse return 0; // Empty array - return 0 rows gracefully
-    const array = fj.array;
 
     var cols: std.ArrayList([]const u8) = .empty;
     defer cols.deinit(allocator);
@@ -270,7 +273,7 @@ pub fn loadJsonArray(
     defer _ = c.sqlite3_finalize(stmt);
 
     var rows_inserted: usize = 0;
-    for (array.items) |item| {
+    for (fj.rows) |item| {
         const obj = switch (item) {
             .object => |o| o,
             else => fatal("JSON array element is not an object", stderr_writer, .csv_error, .{}),
@@ -309,7 +312,9 @@ pub fn loadNdjsonInput(
         allocator.free(cs);
     };
     var insert_stmt: ?*c.sqlite3_stmt = null;
-    defer if (insert_stmt) |s| { _ = c.sqlite3_finalize(s); };
+    defer if (insert_stmt) |s| {
+        _ = c.sqlite3_finalize(s);
+    };
     var rows_inserted: usize = 0;
     var in_transaction = false;
 

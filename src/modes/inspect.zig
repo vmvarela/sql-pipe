@@ -141,9 +141,9 @@ fn inspectJson(self: Inspection, reader: *Reader) !void {
     const parsed = std.json.parseFromSlice(std.json.Value, self.allocator, input, .{}) catch
         fatal("failed to parse JSON input", self.err, .csv_error, .{});
     defer parsed.deinit();
-    const result = json.firstJsonObject(parsed.value, self.parsed.json_path, self.err);
+    const result = json.firstJsonObject(&parsed.value, self.parsed.json_path, self.err);
     const first = result.first_obj orelse fatal("empty JSON array: cannot determine column names", self.err, .csv_error, .{});
-    try self.report(result.array.items.len, first.keys(), null);
+    try self.report(result.rows.len, first.keys(), null);
 }
 
 fn inspectNdjson(self: Inspection, reader: *Reader) !void {
