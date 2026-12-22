@@ -4,6 +4,20 @@ The release workflow builds native executables once, publishes the verified GitH
 Release, and then distributes the same binaries. Distribution jobs do not gate
 publication of the GitHub Release.
 
+Native npm, PyPI and OCI distribution logic, metadata, platform mappings and
+release verification live in [package-distribution](https://github.com/vmvarela/package-distribution),
+which owns `catalog/sql-pipe.json` and the shared `prepare-native` and
+`smoke-wheel` actions. The producer pins both actions to a full reviewed commit
+SHA and retains only its publishing permissions and Trusted Publisher jobs.
+When upgrading the shared actions, update both pins to the same merged SHA.
+
+## npm
+
+The existing `@vmvarela/sql-pipe` package uses the npm channel in the
+shared catalog. `publish-npm` invokes the shared action and publishes
+its staged package using the existing Trusted Publisher. Update supported
+platform mappings in the catalog rather than in this repository.
+
 ## PyPI
 
 The `build-pypi` job creates platform-specific wheels containing the existing
@@ -35,11 +49,13 @@ pipx install vmvarela-sql-pipe
 sql-pipe --version
 ```
 
-Local test with a native executable built by CI:
+Local test using a checkout of the pinned package-distribution revision and a native executable built by CI:
 
 ```sh
 python -m pip install wheel==0.48.0
-python packaging/pypi/smoke_test.py
+node /path/to/package-distribution/scripts/native-wheel-smoke.mjs \
+  --catalog /path/to/package-distribution/catalog/sql-pipe.json \
+  --binary zig-out/bin/sql-pipe --license LICENSE
 ```
 
 ## OCI image
