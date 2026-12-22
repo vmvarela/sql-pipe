@@ -43,6 +43,7 @@ const fatal = sqlite_mod.fatal;
 test {
     _ = args_mod;
     _ = @import("csv.zig");
+    _ = @import("json.zig");
     _ = @import("xml.zig");
     _ = @import("loader.zig");
     _ = @import("format.zig");

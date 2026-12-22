@@ -64,6 +64,8 @@ base="http://127.0.0.1:$(cat "$port_file")"
 bin=./zig-out/bin/sql-pipe
 [ "$("$bin" --url "$base/csv" 'SELECT name FROM url0')" = Ada ]
 [ "$("$bin" --url "$base/json" -I json 'SELECT name FROM url0')" = Ada ]
+[ "$("$bin" --url "$base/nested" \
+    "SELECT json_extract(data, '\$.users[0].name'), json_extract(orders, '\$[0].total') FROM url0")" = Ada,42 ]
 [ "$("$bin" --url "$base/nested" -I json --json-path data.users 'SELECT name FROM url0')" = Ada ]
 join_json='SELECT name, total FROM users JOIN orders USING (id)'
 [ "$("$bin" --url "users=$base/nested" --json-path=data.users \
@@ -219,6 +221,18 @@ result=$(printf '[{"name":"Alice","age":30},{"name":"Bob","age":25}]' \
 expected=$(printf 'Bob,25\nAlice,30')
 [ "$result" = "$expected" ]
 SQL_PIPE_CASE_TEST_JSON_INPUT_CSV_OUT
+
+# Integration test: empty JSON objects and scalar roots are rejected
+run_case 'test_json_empty_object_and_scalars_rejected' <<'SQL_PIPE_CASE_TEST_JSON_EMPTY_OBJECT_AND_SCALARS_REJECTED'
+for json in '{}' '7' '"text"' 'true' 'null'; do
+    status=0
+    printf '%s' "$json" | ./zig-out/bin/sql-pipe -I json 'SELECT * FROM t' >/dev/null 2>&1 || status=$?
+    [ "$status" -eq 2 ] || exit 1
+done
+status=0
+printf '{}' | ./zig-out/bin/sql-pipe -I json --inspect columns >/dev/null 2>&1 || status=$?
+[ "$status" -eq 2 ]
+SQL_PIPE_CASE_TEST_JSON_EMPTY_OBJECT_AND_SCALARS_REJECTED
 
 # Integration test 52: NDJSON input → CSV output
 run_case 'test_ndjson_input_csv_out' <<'SQL_PIPE_CASE_TEST_NDJSON_INPUT_CSV_OUT'
@@ -462,6 +476,21 @@ result=$(./zig-out/bin/sql-pipe tests/fixtures/products.json 'SELECT name FROM p
 expected=$(printf 'Doohickey\nGadget\nWidget')
 [ "$result" = "$expected" ]
 SQL_PIPE_CASE_TEST_AUTODETECT_JSON
+
+# Integration test: auto-detect .json files containing a pretty-printed root object
+run_case 'test_autodetect_json_root_object' <<'SQL_PIPE_CASE_TEST_AUTODETECT_JSON_ROOT_OBJECT'
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+cat > "$dir/root.json" <<'JSON'
+{
+  "name": "Mira",
+  "profile": {"team": "ops"}
+}
+JSON
+result=$(./zig-out/bin/sql-pipe "$dir/root.json" \
+    "SELECT name, json_extract(profile, '\$.team') FROM root")
+[ "$result" = "Mira,ops" ]
+SQL_PIPE_CASE_TEST_AUTODETECT_JSON_ROOT_OBJECT
 
 # Integration test 157b: Auto-detect .ndjson extension without -I flag
 run_case 'test_autodetect_ndjson' <<'SQL_PIPE_CASE_TEST_AUTODETECT_NDJSON'

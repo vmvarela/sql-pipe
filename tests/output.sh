@@ -282,6 +282,21 @@ expected=$(printf '[{"name":"Bob","age":25},{"name":"Alice","age":30}]\n')
 [ "$result" = "$expected" ]
 SQL_PIPE_CASE_TEST_CSV_TO_JSON
 
+# Integration test: compact root JSON objects load as one row and retain nested values
+run_case 'test_json_root_object_input' <<'SQL_PIPE_CASE_TEST_JSON_ROOT_OBJECT_INPUT'
+set -euo pipefail
+json='{"page":7,"items":[{"name":"Ada","profile":{"team":"ops"}},{"name":"Lin","profile":{"team":"qa"}}]}'
+result=$(printf '%s' "$json" \
+    | ./zig-out/bin/sql-pipe -I json --max-rows 1 \
+    "SELECT t.page, json_extract(j.value, '\$.name'), json_extract(j.value, '\$.profile.team') FROM t, json_each(t.items) AS j ORDER BY j.key")
+expected=$(printf '7,Ada,ops\n7,Lin,qa')
+[ "$result" = "$expected" ]
+columns=$(printf '%s' "$json" | ./zig-out/bin/sql-pipe -I json --inspect columns)
+[ "$columns" = "$(printf 'page\nitems')" ]
+validation=$(printf '%s' "$json" | ./zig-out/bin/sql-pipe -I json --inspect validate)
+[ "$validation" = 'OK: 1 rows, 2 columns (page TEXT, items TEXT)' ]
+SQL_PIPE_CASE_TEST_JSON_ROOT_OBJECT_INPUT
+
 # Integration test 50: CSV input → JSON output (--output-format json)
 run_case 'test_output_format_json' <<'SQL_PIPE_CASE_TEST_OUTPUT_FORMAT_JSON'
 result=$(printf 'name,age\nAlice,30\n' \

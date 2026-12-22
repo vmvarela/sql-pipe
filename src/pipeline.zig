@@ -72,7 +72,7 @@ fn loadInput(
             tsv_parsed.delimiter = "\t";
             break :blk loadCsvInput(allocator, io, db, table_name, reader, tsv_parsed, stderr_writer);
         },
-        .json => json.loadJsonArray(allocator, reader, db, table_name, parsed.max_rows, parsed.json_path, stderr_writer),
+        .json => json.loadJsonInput(allocator, reader, db, table_name, parsed.max_rows, parsed.json_path, stderr_writer),
         .ndjson => json.loadNdjsonInput(allocator, reader, db, table_name, parsed.max_rows, stderr_writer),
         .xml => xml.loadXmlInput(allocator, reader, db, table_name, parsed.xml_root_input, parsed.xml_row_input, parsed.max_rows, stderr_writer),
         .yaml => yaml_mod.loadYamlInput(allocator, reader, db, table_name, parsed.max_rows, stderr_writer),

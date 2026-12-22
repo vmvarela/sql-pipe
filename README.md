@@ -223,13 +223,23 @@ Carol,carol@example.com
 
 Pass `--null-value ''` for an empty string, `--null-value 'N/A'`, or any other label that better fits your downstream tool. Has no effect on JSON output (JSON always uses native `null`).
 
-For JSON and NDJSON input, pass `-I json` (reads an array of objects) or `-I ndjson` (one object per line). Column names are taken from the keys of the first object:
+For JSON and NDJSON input, pass `-I json` (an array of objects or one non-empty object) or `-I ndjson` (one object per line). Column names are taken from the keys of the first object:
 
 ```sh
 $ printf '[{"name":"Alice","score":95},{"name":"Bob","score":72}]' \
   | sql-pipe -I json 'SELECT name, score FROM t WHERE score > 80'
 Alice,95
 ```
+
+A root JSON object becomes one row, including for JSON URL input. Nested objects and arrays are kept as JSON text, so `json_each` can expand an array without dropping its sibling fields:
+
+```sh
+$ printf '%s\n' '{"next_page":"cursor-2","items":[{"id":1}]}' \
+  | sql-pipe -I json "SELECT t.next_page, json_extract(j.value, '$.id') FROM t, json_each(t.items) AS j"
+cursor-2,1
+```
+
+If you specify `--json-path`, it must still select an array of objects.
 
 For YAML input, pass `-I yaml` (reads a top-level sequence of mappings). Both `.yaml` and `.yml` extensions are auto-detected. All values are loaded as `TEXT`:
 

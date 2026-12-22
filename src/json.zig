@@ -2,8 +2,8 @@
 //!
 //! Input
 //! ─────
-//!   loadJsonArray    — read all of `reader` as a JSON array of objects,
-//!                      create table `t` in `db`, and insert every row.
+//!   loadJsonInput    — read all of `reader` as a JSON array of objects or
+//!                      one root object, create table `t` in `db`, and insert every row.
 //!   loadNdjsonInput  — stream `reader` line-by-line as NDJSON objects,
 //!                      create table `t` in `db`, and insert every row.
 //!
@@ -73,14 +73,14 @@ pub fn readLine(
 /// bindJsonValue(allocator, stmt, col_idx, value, deferred_allocs) → void
 ///
 /// Pre:  stmt is a prepared statement; col_idx ≥ 1
-///       deferred_allocs collects allocations that must outlive sqlite3_step
+///       deferred_allocs collects allocations to keep alive until the bindings are cleared
 /// Post: value is bound to parameter col_idx:
 ///         .null           → sqlite3_bind_null
 ///         .bool           → sqlite3_bind_int64  (1 / 0)
 ///         .integer        → sqlite3_bind_int64
 ///         .float          → sqlite3_bind_double
-///         .number_string  → sqlite3_bind_text  (STATIC; arena owns the string)
-///         .string         → sqlite3_bind_text  (STATIC; arena owns the string)
+///         .number_string  → sqlite3_bind_text  (STATIC; caller owns the string)
+///         .string         → sqlite3_bind_text  (STATIC; caller owns the string)
 ///         .array/.object  → sqlite3_bind_text  (JSON-serialised; owned by deferred_allocs)
 ///       error.BindFailed on any sqlite3_bind_* failure
 pub fn bindJsonValue(
@@ -112,10 +112,12 @@ pub fn bindJsonValue(
                 return error.BindFailed;
         },
         .array, .object => {
-            // Serialise to JSON text; defer free must happen AFTER sqlite3_step, so we
-            // hand the allocation to the caller via deferred_allocs.
+            // Keep the serialized text alive until the caller clears the binding.
             const serialized = try std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(value, .{})});
-            try deferred_allocs.append(allocator, serialized);
+            deferred_allocs.append(allocator, serialized) catch |err| {
+                allocator.free(serialized);
+                return err;
+            };
             if (c.sqlite3_bind_text(stmt, col_idx, serialized.ptr, @intCast(serialized.len), sqlite_static) != c.SQLITE_OK)
                 return error.BindFailed;
         },
@@ -127,8 +129,8 @@ pub fn bindJsonValue(
 /// Pre:  stmt is a prepared INSERT with cols.len parameters, ready for reset
 ///       cols is the ordered list of column names used to look up values in obj
 ///       obj is a JSON object
-/// Post: each column in cols is bound to the corresponding value in obj
-///       (SQL NULL when the key is absent); sqlite3_step returned SQLITE_DONE
+/// Post: each column in cols was inserted from obj (SQL NULL when the key is absent);
+///       parameter bindings are cleared on success and error
 ///       error.BindFailed / error.StepFailed on SQLite errors
 pub fn insertRowFromJson(
     allocator: std.mem.Allocator,
@@ -137,11 +139,11 @@ pub fn insertRowFromJson(
     obj: std.json.ObjectMap,
 ) (error{ BindFailed, StepFailed } || std.mem.Allocator.Error)!void {
     _ = c.sqlite3_reset(stmt);
-    _ = c.sqlite3_clear_bindings(stmt);
 
-    // Collect serialized array/object strings so they outlive sqlite3_step.
     var deferred_allocs: std.ArrayList([]u8) = .empty;
     defer {
+        // SQLITE_STATIC values must outlive their bindings, not just sqlite3_step.
+        _ = c.sqlite3_clear_bindings(stmt);
         for (deferred_allocs.items) |s| allocator.free(s);
         deferred_allocs.deinit(allocator);
     }
@@ -156,6 +158,36 @@ pub fn insertRowFromJson(
     }
 
     if (c.sqlite3_step(stmt) != c.SQLITE_DONE) return error.StepFailed;
+}
+
+test "JSON insert clears parameter bindings on success and SQL error" {
+    const allocator = std.testing.allocator;
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, "{\"name\":\"Ada\"}", .{});
+    defer parsed.deinit();
+
+    var db: ?*c.sqlite3 = null;
+    defer _ = c.sqlite3_close(db);
+    try std.testing.expectEqual(c.SQLITE_OK, c.sqlite3_open(":memory:", &db));
+    try std.testing.expectEqual(c.SQLITE_OK, c.sqlite3_exec(db, "CREATE TABLE t (name TEXT UNIQUE)", null, null, null));
+
+    var stmt: ?*c.sqlite3_stmt = null;
+    defer _ = c.sqlite3_finalize(stmt);
+    try std.testing.expectEqual(c.SQLITE_OK, c.sqlite3_prepare_v2(db, "INSERT INTO t VALUES (?1)", -1, &stmt, null));
+
+    for (0..2) |attempt| {
+        const result = insertRowFromJson(allocator, stmt.?, &.{"name"}, parsed.value.object);
+        if (attempt == 0) {
+            try result;
+        } else {
+            try std.testing.expectError(error.StepFailed, result);
+            try std.testing.expectEqual(c.SQLITE_CONSTRAINT, c.sqlite3_errcode(db));
+        }
+
+        const expanded = c.sqlite3_expanded_sql(stmt);
+        defer c.sqlite3_free(expanded);
+        try std.testing.expect(expanded != null);
+        try std.testing.expectEqualStrings("INSERT INTO t VALUES (NULL)", std.mem.span(expanded));
+    }
 }
 
 /// navigateJsonPath(value, path, stderr_writer) → std.json.Value
@@ -186,51 +218,55 @@ pub fn navigateJsonPath(
     return current;
 }
 
-/// Result of firstJsonObject, providing both the resolved array and its first object.
+/// Borrowed rows selected from the parsed JSON value and their first object.
 pub const FirstJsonResult = struct {
-    array: std.json.Array,
+    rows: []const std.json.Value,
     first_obj: ?std.json.ObjectMap,
 };
 
-/// Navigate a parsed JSON value to the target array and return the array and its first object.
-/// Returns `first_obj = null` for empty arrays. Fatals if the path doesn't resolve to an array of objects.
+/// Navigate a parsed JSON value to an array, or borrow its root object as one row.
+/// `--json-path` always requires an array. Returns `first_obj = null` for empty arrays.
 pub fn firstJsonObject(
-    parsed_value: std.json.Value,
+    parsed_value: *const std.json.Value,
     json_path: ?[]const u8,
     stderr_writer: *std.Io.Writer,
 ) FirstJsonResult {
     const target: std.json.Value = if (json_path) |path|
-        navigateJsonPath(parsed_value, path, stderr_writer)
+        navigateJsonPath(parsed_value.*, path, stderr_writer)
     else
-        parsed_value;
+        parsed_value.*;
 
-    const array = switch (target) {
-        .array => |a| a,
+    const rows: []const std.json.Value = if (json_path == null and target == .object) single: {
+        if (target.object.keys().len == 0)
+            fatal("first JSON object has no keys", stderr_writer, .csv_error, .{});
+        break :single @as(*const [1]std.json.Value, @ptrCast(parsed_value));
+    } else switch (target) {
+        .array => |a| a.items,
         else => if (json_path) |path|
             fatal("--json-path '{s}': resolved to a non-array value; expected an array of objects", stderr_writer, .csv_error, .{path})
         else
-            fatal("JSON input must be an array of objects", stderr_writer, .csv_error, .{}),
+            fatal("JSON input must be an object or an array of objects", stderr_writer, .csv_error, .{}),
     };
-    if (array.items.len == 0) return .{ .array = array, .first_obj = null };
+    if (rows.len == 0) return .{ .rows = rows, .first_obj = null };
 
-    const first_obj = switch (array.items[0]) {
+    const first_obj = switch (rows[0]) {
         .object => |o| o,
         else => fatal("JSON array elements must be objects", stderr_writer, .csv_error, .{}),
     };
-    return .{ .array = array, .first_obj = first_obj };
+    return .{ .rows = rows, .first_obj = first_obj };
 }
 
 // ─── Input loading ────────────────────────────────────
 
-/// loadJsonArray(allocator, reader, db, table_name, max_rows, json_path, stderr_writer) → usize
+/// loadJsonInput(allocator, reader, db, table_name, max_rows, json_path, stderr_writer) → usize
 ///
 /// Pre:  reader is positioned at the start of a JSON document
 ///       db is an open, empty SQLite database
 /// Post: table is created with TEXT columns derived from the first object's keys;
-///       all elements of the JSON array are inserted as rows
+///       all array elements or the root object are inserted as rows
 ///       result = number of rows inserted
 ///       aborts the process on any parse, I/O, or SQL error
-pub fn loadJsonArray(
+pub fn loadJsonInput(
     allocator: std.mem.Allocator,
     reader: *std.Io.Reader,
     db: *c.sqlite3,
@@ -249,9 +285,8 @@ pub fn loadJsonArray(
         fatal("failed to parse JSON input", stderr_writer, .csv_error, .{});
     defer parsed.deinit();
 
-    const fj = firstJsonObject(parsed.value, json_path, stderr_writer);
+    const fj = firstJsonObject(&parsed.value, json_path, stderr_writer);
     const first_obj = fj.first_obj orelse return 0; // Empty array - return 0 rows gracefully
-    const array = fj.array;
 
     var cols: std.ArrayList([]const u8) = .empty;
     defer cols.deinit(allocator);
@@ -270,7 +305,7 @@ pub fn loadJsonArray(
     defer _ = c.sqlite3_finalize(stmt);
 
     var rows_inserted: usize = 0;
-    for (array.items) |item| {
+    for (fj.rows) |item| {
         const obj = switch (item) {
             .object => |o| o,
             else => fatal("JSON array element is not an object", stderr_writer, .csv_error, .{}),
@@ -309,7 +344,9 @@ pub fn loadNdjsonInput(
         allocator.free(cs);
     };
     var insert_stmt: ?*c.sqlite3_stmt = null;
-    defer if (insert_stmt) |s| { _ = c.sqlite3_finalize(s); };
+    defer if (insert_stmt) |s| {
+        _ = c.sqlite3_finalize(s);
+    };
     var rows_inserted: usize = 0;
     var in_transaction = false;
 
