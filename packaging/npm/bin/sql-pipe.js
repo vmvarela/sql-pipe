@@ -7,9 +7,13 @@ const BINARIES = {
   'linux-x64': 'sql-pipe-linux-x64',
   'linux-arm64': 'sql-pipe-linux-arm64',
   'linux-arm': 'sql-pipe-linux-arm',
+  'linux-ia32': 'sql-pipe-linux-ia32',
+  'linux-riscv64': 'sql-pipe-linux-riscv64',
   'darwin-x64': 'sql-pipe-darwin-x64',
   'darwin-arm64': 'sql-pipe-darwin-arm64',
   'win32-x64': 'sql-pipe-win32-x64.exe',
+  'win32-arm64': 'sql-pipe-win32-arm64.exe',
+  'win32-ia32': 'sql-pipe-win32-ia32.exe',
 };
 
 const key = `${process.platform}-${process.arch}`;
