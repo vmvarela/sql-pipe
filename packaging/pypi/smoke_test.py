@@ -39,7 +39,7 @@ def main() -> None:
         python = scripts / ("python.exe" if platform.system() == "Windows" else "python")
         subprocess.run(
             [str(python), "-m", "pip", "install", "--no-index",
-             "--find-links", str(wheels), "sql-pipe==0.0.0"],
+             "--find-links", str(wheels), "vmvarela-sql-pipe==0.0.0"],
             check=True,
         )
         exe = scripts / exe_name

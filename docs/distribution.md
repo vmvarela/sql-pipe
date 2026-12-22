@@ -13,10 +13,10 @@ and ARM64 are supported by this initial wheel matrix.
 
 Before the first PyPI publication:
 
-1. Verify that the name `sql-pipe` can be registered on
+1. Verify that the name `vmvarela-sql-pipe` can be registered on
    [PyPI](https://pypi.org/). Add a
    [pending Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
-   for project `sql-pipe`, owner `vmvarela`, repository `sql-pipe`,
+   for project `vmvarela-sql-pipe`, owner `vmvarela`, repository `sql-pipe`,
    workflow `release.yml`, and GitHub environment `pypi`.
 2. Create the `pypi` environment in this GitHub repository. Restrict its
    deployment branches/tags to release tags as appropriate.
@@ -30,8 +30,9 @@ inspection and testing.
 After publication, users can run:
 
 ```sh
-uvx sql-pipe --version
-pipx install sql-pipe
+uvx --from vmvarela-sql-pipe sql-pipe --version
+pipx install vmvarela-sql-pipe
+sql-pipe --version
 ```
 
 Local test with a native executable built by CI:
@@ -64,7 +65,7 @@ the container's non-root user (UID/GID 65532).
 ## Additional channels
 
 - Check npm, the distribution repositories, AUR and WinGet after releases.
-- Restore Chocolatey only after configuring its publishing credentials and
-  confirming package ownership, current moderation requirements and checksums.
+- Chocolatey publication is intentionally disabled due to prior maintenance
+  problems; prefer WinGet and Scoop for Windows. Revisit only if explicitly requested.
 - An Aqua standard-registry submission and a dedicated setup action should
   use the same release assets and verify their checksums.

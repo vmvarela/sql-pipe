@@ -24,7 +24,7 @@ PLATFORMS = {
 
 
 def build(asset: Path, version: str, dest: Path) -> None:
-    name = f"sql_pipe-{version}"
+    name = f"vmvarela_sql_pipe-{version}"
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / name
         info = root / f"{name}.dist-info"
@@ -39,7 +39,7 @@ def build(asset: Path, version: str, dest: Path) -> None:
         shutil.copyfile(ROOT / "LICENSE", licenses / "LICENSE")
         (info / "METADATA").write_text(
             "Metadata-Version: 2.4\n"
-            "Name: sql-pipe\n"
+            "Name: vmvarela-sql-pipe\n"
             f"Version: {version}\n"
             "Summary: Query structured data with SQL from the command line\n"
             "License-Expression: MIT\n"
