@@ -124,9 +124,14 @@ OPTIONS
 		After *--url*, override the path for that URL only.
 
 	*--http-header* <header>
-		Add an HTTP request header for *--url*, in *Key: Value* form. Repeat
-		this option to send multiple headers. Requests with headers do not follow
-		redirects; headerless requests follow up to five redirects.
+		Add headers for the preceding *--url*. Pass *Key: Value* inline or
+		*@PATH* to read one or more headers from a file, one per line, up to
+		64 KiB. Blank lines are ignored. Repeat this option to mix inline and
+		file headers in order. Use a private file to keep values out of process
+		arguments.
+		Descriptor paths such as */dev/fd/3* are platform-dependent. *@-*
+		does not read headers from stdin. Requests with headers do not follow
+		redirects; headerless requests follow up to five.
 
 	*--max-body-size* <bytes>
 		Limit the *--url* response body to <bytes>. Default: *104857600* bytes

@@ -283,7 +283,8 @@ pub fn printUsage(writer: *std.Io.Writer) !void {
         \\                               csv (default), tsv, json, ndjson, xml, yaml, parquet
         \\                               Before the first --url, sets the default for all inputs
         \\  --http-header <header>       Custom HTTP header for the preceding --url (repeatable)
-        \\                               Format: "Key: Value". Requests with headers don't follow redirects.
+        \\                               Format: "Key: Value" or @PATH (one header per line, max 64 KiB).
+        \\                               Requests with headers don't follow redirects.
         \\                               Must appear after a --url flag
         \\  --max-body-size <bytes>      Maximum response body size for ALL --url (default: 104857600 = 100MB)
         \\
@@ -497,7 +498,10 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) (Pars
             if (last_url) |url| url.json_path = path else p.json_path = path;
         } else if (opt.is("--http-header")) {
             const header = try opt.value(error.InvalidHttpHeader);
-            if (!isValidHttpHeader(header)) return error.InvalidHttpHeader;
+            const is_header_file = std.mem.startsWith(u8, header, "@");
+            if (is_header_file) {
+                if (header.len == 1 or std.mem.eql(u8, header, "@-")) return error.InvalidHttpHeader;
+            } else if (!isValidHttpHeader(header)) return error.InvalidHttpHeader;
             const url = last_url orelse return error.UrlHeaderRequiresUrl;
             try headers.append(allocator, header);
             url.headers = headers.items;
@@ -670,6 +674,41 @@ test "URL query parameters stay in the URL and options belong to the preceding s
     try std.testing.expectEqual(InputFormat.ndjson, second.format.?);
     try std.testing.expectEqual(1, second.headers.len);
     try std.testing.expectEqualStrings("C: 3", second.headers[0]);
+}
+
+test "HTTP header file references are retained and scoped to their URL" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const result = try parseArgs(arena.allocator(), &.{
+        "sql-pipe",
+        "--url",
+        "https://example.com/first",
+        "--http-header",
+        "@headers.txt",
+        "--http-header=@/dev/fd/3",
+        "--url",
+        "https://example.com/second",
+        "--http-header=@more-headers.txt",
+        "select 1",
+    });
+    const parsed = result.parsed;
+    try std.testing.expectEqual(2, parsed.urls.len);
+    try std.testing.expectEqual(2, parsed.urls[0].headers.len);
+    try std.testing.expectEqualStrings("@headers.txt", parsed.urls[0].headers[0]);
+    try std.testing.expectEqualStrings("@/dev/fd/3", parsed.urls[0].headers[1]);
+    try std.testing.expectEqual(1, parsed.urls[1].headers.len);
+    try std.testing.expectEqualStrings("@more-headers.txt", parsed.urls[1].headers[0]);
+}
+
+test "HTTP header file references reject empty and stdin paths" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.InvalidHttpHeader, parseArgs(arena.allocator(), &.{
+        "sql-pipe", "--url", "https://example.com/data", "--http-header", "@", "select 1",
+    }));
+    try std.testing.expectError(error.InvalidHttpHeader, parseArgs(arena.allocator(), &.{
+        "sql-pipe", "--url", "https://example.com/data", "--http-header", "@-", "select 1",
+    }));
 }
 
 test "option values keep equals signs and double dash ends option parsing" {

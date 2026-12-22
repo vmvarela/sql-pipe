@@ -59,6 +59,7 @@ fn serve(io: std.Io, stream: std.Io.net.Stream, redirect_target_hits: *usize) !v
     if (std.mem.eql(u8, path, "/fallback.csv")) return respond(&writer.interface, "200 OK", "application/octet-stream", "name\nAda\n");
     if (std.mem.eql(u8, path, "/override")) return respond(&writer.interface, "200 OK", "text/csv", "[{\"name\":\"Ada\"}]");
     if (std.mem.eql(u8, path, "/headers")) return respond(&writer.interface, if (saw_x_test and saw_x_other) "200 OK" else "401 Unauthorized", "text/csv", "name\nAda\n");
+    if (std.mem.eql(u8, path, "/no-headers")) return respond(&writer.interface, if (saw_x_test or saw_x_other) "401 Unauthorized" else "200 OK", "text/csv", "name\nNoHeader\n");
     if (std.mem.eql(u8, path, "/redirect")) return redirect(&writer.interface, "/csv");
     if (std.mem.eql(u8, path, "/redirect-with-header")) return redirect(&writer.interface, "/redirect-target");
     if (std.mem.eql(u8, path, "/redirect-target")) {

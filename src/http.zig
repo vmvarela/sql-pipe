@@ -6,6 +6,8 @@ const tls_client = @import("tls_client.zig");
 
 const InputFormat = format.InputFormat;
 
+const max_http_header_file_size = 64 * 1024;
+
 pub const FetchResult = struct {
     body: []u8,
     format: InputFormat,
@@ -18,23 +20,102 @@ pub fn fetchUrl(
     headers: []const []const u8,
     max_body_size: usize,
     status_code: *?u16,
-) error{ InvalidUrl, InvalidHttpHeader, UrlFetchFailed }!FetchResult {
+) error{ HttpHeaderFileFailed, InvalidUrl, InvalidHttpHeader, UrlFetchFailed }!FetchResult {
     const uri = std.Uri.parse(url) catch return error.InvalidUrl;
     if ((!std.ascii.eqlIgnoreCase(uri.scheme, "http") and !std.ascii.eqlIgnoreCase(uri.scheme, "https")) or uri.host == null)
         return error.InvalidUrl;
 
+    var header_arena = std.heap.ArenaAllocator.init(allocator);
+    defer header_arena.deinit();
     var request_headers: std.ArrayList(std.http.Header) = .empty;
     defer request_headers.deinit(allocator);
     for (headers) |header| {
-        const colon = std.mem.indexOfScalar(u8, header, ':') orelse return error.InvalidHttpHeader;
-        const name = std.mem.trim(u8, header[0..colon], " \t");
-        const value = std.mem.trim(u8, header[colon + 1 ..], " \t");
-        if (!isSafeHeaderName(name) or hasNewline(value)) return error.InvalidHttpHeader;
-        request_headers.append(allocator, .{ .name = name, .value = value }) catch return error.UrlFetchFailed;
+        if (std.mem.startsWith(u8, header, "@")) {
+            const path = header[1..];
+            if (path.len == 0 or std.mem.eql(u8, path, "-")) return error.InvalidHttpHeader;
+            const contents = readHttpHeaderFile(header_arena.allocator(), io, path) catch |err| switch (err) {
+                error.HttpHeaderFileFailed => return error.HttpHeaderFileFailed,
+                error.OutOfMemory => return error.UrlFetchFailed,
+            };
+            appendHttpHeaderFile(allocator, &request_headers, contents) catch |err| switch (err) {
+                error.HttpHeaderFileFailed => return error.HttpHeaderFileFailed,
+                error.InvalidHttpHeader => return error.InvalidHttpHeader,
+                error.OutOfMemory => return error.UrlFetchFailed,
+            };
+        } else {
+            appendRequestHeader(allocator, &request_headers, header) catch |err| switch (err) {
+                error.InvalidHttpHeader => return error.InvalidHttpHeader,
+                error.OutOfMemory => return error.UrlFetchFailed,
+            };
+        }
     }
 
     const remaining_redirects: usize = if (request_headers.items.len == 0) 5 else 0;
     return fetchWithBudget(allocator, io, url, request_headers.items, max_body_size, status_code, remaining_redirects);
+}
+
+fn readHttpHeaderFile(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    path: []const u8,
+) error{ HttpHeaderFileFailed, OutOfMemory }![]u8 {
+    const file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return error.HttpHeaderFileFailed;
+    defer file.close(io);
+
+    var buffer: [4096]u8 = undefined;
+    var reader = file.readerStreaming(io, &buffer);
+    return reader.interface.allocRemaining(allocator, .limited(max_http_header_file_size)) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.HttpHeaderFileFailed,
+    };
+}
+
+fn appendHttpHeaderFile(
+    allocator: std.mem.Allocator,
+    request_headers: *std.ArrayList(std.http.Header),
+    contents: []const u8,
+) error{ HttpHeaderFileFailed, InvalidHttpHeader, OutOfMemory }!void {
+    if (contents.len > max_http_header_file_size) return error.HttpHeaderFileFailed;
+
+    var count: usize = 0;
+    var start: usize = 0;
+    while (start < contents.len) {
+        const newline = std.mem.indexOfScalar(u8, contents[start..], '\n');
+        const end = if (newline) |offset| start + offset else contents.len;
+        var line = contents[start..end];
+        if (newline != null and std.mem.endsWith(u8, line, "\r")) line = line[0 .. line.len - 1];
+        if (std.mem.indexOfScalar(u8, line, '\r') != null or std.mem.indexOfScalar(u8, line, 0) != null)
+            return error.InvalidHttpHeader;
+
+        var whitespace_only = true;
+        for (line) |byte| {
+            if (!std.ascii.isWhitespace(byte)) {
+                whitespace_only = false;
+                break;
+            }
+        }
+        if (!whitespace_only) {
+            try appendRequestHeader(allocator, request_headers, line);
+            count += 1;
+        }
+
+        if (newline) |offset| {
+            start += offset + 1;
+        } else break;
+    }
+    if (count == 0) return error.InvalidHttpHeader;
+}
+
+fn appendRequestHeader(
+    allocator: std.mem.Allocator,
+    request_headers: *std.ArrayList(std.http.Header),
+    header: []const u8,
+) error{ InvalidHttpHeader, OutOfMemory }!void {
+    const colon = std.mem.indexOfScalar(u8, header, ':') orelse return error.InvalidHttpHeader;
+    const name = std.mem.trim(u8, header[0..colon], " \t");
+    const value = std.mem.trim(u8, header[colon + 1 ..], " \t");
+    if (!isSafeHeaderName(name) or hasNewline(value)) return error.InvalidHttpHeader;
+    try request_headers.append(allocator, .{ .name = name, .value = value });
 }
 
 fn fetchWithBudget(
@@ -473,6 +554,57 @@ test "decodeChunked rejects invalid size" {
 
 test "decodeChunked rejects truncated body" {
     try std.testing.expectError(error.UrlFetchFailed, decodeChunked(std.testing.allocator, "5\r\nhel", 100));
+}
+
+test "HTTP header files preserve order and accept LF, CRLF, empty values, and no final newline" {
+    var headers: std.ArrayList(std.http.Header) = .empty;
+    defer headers.deinit(std.testing.allocator);
+    try appendHttpHeaderFile(std.testing.allocator, &headers, "X-Token: a:b\r\n \t\r\nX-Token:\nLast: final");
+
+    try std.testing.expectEqual(3, headers.items.len);
+    try std.testing.expectEqualStrings("X-Token", headers.items[0].name);
+    try std.testing.expectEqualStrings("a:b", headers.items[0].value);
+    try std.testing.expectEqualStrings("X-Token", headers.items[1].name);
+    try std.testing.expectEqualStrings("", headers.items[1].value);
+    try std.testing.expectEqualStrings("Last", headers.items[2].name);
+    try std.testing.expectEqualStrings("final", headers.items[2].value);
+}
+
+test "HTTP header files reject blank-only, malformed, nested, CR, and NUL lines" {
+    for ([_][]const u8{
+        "\n \t\r\n",
+        "not a header\n",
+        "@nested.txt\n",
+        "X: before\rafter\n",
+        "X: before\x00after\n",
+        "X: trailing-cr\r",
+    }) |contents| {
+        var headers: std.ArrayList(std.http.Header) = .empty;
+        defer headers.deinit(std.testing.allocator);
+        try std.testing.expectError(error.InvalidHttpHeader, appendHttpHeaderFile(std.testing.allocator, &headers, contents));
+        headers.clearRetainingCapacity();
+    }
+}
+
+test "HTTP header files enforce the per-file 64 KiB limit" {
+    const exact = try std.testing.allocator.alloc(u8, max_http_header_file_size);
+    defer std.testing.allocator.free(exact);
+    @memcpy(exact[0..3], "X: ");
+    @memset(exact[3..], 'a');
+
+    var headers: std.ArrayList(std.http.Header) = .empty;
+    defer headers.deinit(std.testing.allocator);
+    try appendHttpHeaderFile(std.testing.allocator, &headers, exact);
+    try std.testing.expectEqual(1, headers.items.len);
+
+    const too_long = try std.testing.allocator.alloc(u8, max_http_header_file_size + 1);
+    defer std.testing.allocator.free(too_long);
+    @memcpy(too_long[0..max_http_header_file_size], exact);
+    too_long[max_http_header_file_size] = 'a';
+    try std.testing.expectError(
+        error.HttpHeaderFileFailed,
+        appendHttpHeaderFile(std.testing.allocator, &headers, too_long),
+    );
 }
 
 test "resolveLocation handles absolute URLs" {

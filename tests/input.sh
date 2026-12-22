@@ -100,8 +100,43 @@ reject_path --url "$base/csv" --url "$base/csv" --json-path items
 [ "$("$bin" --url "$base/fallback.csv" 'SELECT name FROM url0')" = Ada ]
 [ "$("$bin" --url "$base/override" -I json 'SELECT name FROM url0')" = Ada ]
 [ "$("$bin" --url "$base/headers" --http-header 'X-Test: one' --http-header 'X-Other: two' 'SELECT name FROM url0')" = Ada ]
+header_file="$dir/headers"
+printf '\r\nX-Other: two' > "$header_file"
+[ "$("$bin" --url "$base/headers" --http-header 'X-Test: one' --http-header "@$header_file" \
+    --url "$base/no-headers" 'SELECT url0.name, url1.name FROM url0, url1')" = Ada,NoHeader ]
+printf '\r\nX-Test: one' >> "$header_file"
+[ "$("$bin" --url "$base/headers" --http-header="@$header_file" 'SELECT name FROM url0')" = Ada ]
+if [ -d /dev/fd ]; then
+    [ "$("$bin" --url "$base/headers" --http-header @/dev/fd/3 'SELECT name FROM url0' \
+        </dev/null 3< <(printf 'X-Test: one\nX-Other: two\n'))" = Ada ]
+fi
+printf 'id,name\n1,Local\n' | "$bin" --url "$base/headers" --http-header "@$header_file" \
+    'SELECT stdin.name FROM stdin, url0' | grep -qx Local
+secret='Header-File-Secret-Sentinel'
+assert_header_file_error() {
+    local path=$1 expected=${2:-} status=0 output
+    output=$("$bin" --url "$base/csv" --http-header "@$path" 'SELECT 1' 2>&1) || status=$?
+    [ "$status" -eq 1 ] || exit 1
+    if [ -n "$expected" ]; then printf '%s' "$output" | grep -Fq "$expected" || exit 1; fi
+    if printf '%s' "$output" | grep -Fq "$secret"; then exit 1; fi
+}
+assert_header_file_error ''
+assert_header_file_error '-'
+printf '\r\n\n' > "$dir/blank-headers"
+assert_header_file_error "$dir/blank-headers" 'invalid --http-header value'
+printf 'X-Test: one\n%s\n' "$secret" > "$dir/malformed-headers"
+assert_header_file_error "$dir/malformed-headers" 'invalid --http-header value'
+assert_header_file_error "$dir/missing-headers" 'HTTP header file'
+printf 'X-Test: %s' "$secret" > "$dir/oversized-headers"
+head -c 65537 /dev/zero | tr '\000' 'a' >> "$dir/oversized-headers"
+assert_header_file_error "$dir/oversized-headers" 'HTTP header file'
 [ "$("$bin" --url "$base/redirect" 'SELECT name FROM url0')" = Ada ]
 ! "$bin" --url "$base/redirect-with-header" --http-header 'X-Test: one' 'SELECT 1' >/dev/null 2>"$err_file"
+grep -q 'failed to fetch URL' "$err_file"
+[ "$("$bin" --url "$base/hits" 'SELECT hits FROM url0')" = 0 ]
+printf 'X-Test: one\nX-Other: two\n' > "$dir/redirect-headers"
+if "$bin" --url "$base/redirect-with-header" --http-header "@$dir/redirect-headers" \
+    'SELECT 1' >/dev/null 2>"$err_file"; then exit 1; fi
 grep -q 'failed to fetch URL' "$err_file"
 [ "$("$bin" --url "$base/hits" 'SELECT hits FROM url0')" = 0 ]
 [ "$("$bin" --url "$base/redirect-chain/5" 'SELECT name FROM url0')" = Ada ]
