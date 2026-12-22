@@ -106,27 +106,52 @@ printf '\r\nX-Other: two' > "$header_file"
     --url "$base/no-headers" 'SELECT url0.name, url1.name FROM url0, url1')" = Ada,NoHeader ]
 printf '\r\nX-Test: one' >> "$header_file"
 [ "$("$bin" --url "$base/headers" --http-header="@$header_file" 'SELECT name FROM url0')" = Ada ]
+printf 'X-Test: first-file\nX-Other: first-file-extra\n' > "$dir/headers-a"
+printf 'X-Test: second-file\n' > "$dir/headers-b"
+[ "$("$bin" --url "$base/header-sequence" \
+    --http-header 'X-Test: inline-first' --http-header "@$dir/headers-a" \
+    --http-header 'X-Test: inline-second' --http-header "@$dir/headers-b" \
+    'SELECT name FROM url0')" = Ada ]
 if [ -d /dev/fd ]; then
     [ "$("$bin" --url "$base/headers" --http-header @/dev/fd/3 'SELECT name FROM url0' \
         </dev/null 3< <(printf 'X-Test: one\nX-Other: two\n'))" = Ada ]
 fi
+printf 'Previous-Report\n' > "$report"
+"$bin" --output "$report" --url "$base/headers" --http-header "@$header_file" 'SELECT name FROM url0'
+cmp -s "$report" <(printf 'Ada\n')
 printf 'id,name\n1,Local\n' | "$bin" --url "$base/headers" --http-header "@$header_file" \
     'SELECT stdin.name FROM stdin, url0' | grep -qx Local
 secret='Header-File-Secret-Sentinel'
 assert_header_file_error() {
-    local path=$1 expected=${2:-} status=0 output
+    local path=$1 expected status=0 output
+    shift
     output=$("$bin" --url "$base/csv" --http-header "@$path" 'SELECT 1' 2>&1) || status=$?
     [ "$status" -eq 1 ] || exit 1
-    if [ -n "$expected" ]; then printf '%s' "$output" | grep -Fq "$expected" || exit 1; fi
+    for expected in "$@"; do printf '%s' "$output" | grep -Fq "$expected" || exit 1; done
     if printf '%s' "$output" | grep -Fq "$secret"; then exit 1; fi
 }
-assert_header_file_error ''
-assert_header_file_error '-'
+assert_header_file_error '' '@PATH'
+assert_header_file_error '-' '@PATH' '@- is not supported'
+status=0
+output=$("$bin" --http-header 'X-Test: inline' 'SELECT 1' 2>&1) || status=$?
+[ "$status" -eq 1 ]
+printf '%s' "$output" | grep -Fq 'preceding --url'
 printf '\r\n\n' > "$dir/blank-headers"
 assert_header_file_error "$dir/blank-headers" 'invalid --http-header value'
-printf 'X-Test: one\n%s\n' "$secret" > "$dir/malformed-headers"
+printf 'X-Test: %s\nMalformed-Header\n' "$secret" > "$dir/malformed-headers"
 assert_header_file_error "$dir/malformed-headers" 'invalid --http-header value'
 assert_header_file_error "$dir/missing-headers" 'HTTP header file'
+assert_report_preserved_on_header_error() {
+    local path=$1 status=0 output
+    printf 'Report-Sentinel\n' > "$report"
+    output=$("$bin" --output "$report" --url "$base/csv" --http-header "@$path" \
+        'SELECT name FROM url0' 2>&1) || status=$?
+    [ "$status" -eq 1 ]
+    cmp -s "$report" <(printf 'Report-Sentinel\n')
+    if printf '%s' "$output" | grep -Fq "$secret"; then exit 1; fi
+}
+assert_report_preserved_on_header_error "$dir/missing-headers"
+assert_report_preserved_on_header_error "$dir/malformed-headers"
 printf 'X-Test: %s' "$secret" > "$dir/oversized-headers"
 head -c 65537 /dev/zero | tr '\000' 'a' >> "$dir/oversized-headers"
 assert_header_file_error "$dir/oversized-headers" 'HTTP header file'

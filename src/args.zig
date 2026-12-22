@@ -123,6 +123,13 @@ pub const ParsedArgs = struct {
         for (self.urls) |url| if (url.json_path != null) return true;
         return false;
     }
+
+    pub fn hasHttpHeaderFile(self: ParsedArgs) bool {
+        for (self.urls) |url| {
+            for (url.headers) |header| if (std.mem.startsWith(u8, header, "@")) return true;
+        }
+        return false;
+    }
 };
 
 pub const CompletionsShell = enum {
@@ -166,7 +173,8 @@ pub fn errorMessage(err: (ParseError || std.mem.Allocator.Error)) ?[]const u8 {
     return switch (err) {
         error.IncompatibleFlags => "--header cannot be combined with non-CSV/TSV/HTML output format",
         error.InvalidUrl => "--url requires a non-empty HTTP/HTTPS URL",
-        error.InvalidHttpHeader => "--http-header requires a non-empty 'Name: Value' header",
+        error.InvalidHttpHeader => "--http-header requires 'Name: Value' or @PATH; @- is not supported",
+        error.UrlHeaderRequiresUrl => "--http-header requires a preceding --url",
         error.InvalidMaxBodySize => "--max-body-size requires a positive integer",
         error.HttpFlagsRequireUrl => "--http-header and --max-body-size require --url",
         error.UrlIncompatibleMode => "--url cannot be combined with --columns, --validate, or --sample",
@@ -206,7 +214,7 @@ pub fn errorMessage(err: (ParseError || std.mem.Allocator.Error)) ?[]const u8 {
         error.ReplWithOutput => "--repl cannot be combined with --output",
         error.ReplIncompatibleExplain => "--repl cannot be combined with --explain",
         error.OutOfMemory => "out of memory",
-        error.MissingQuery, error.InvalidDelimiter, error.DuplicateUrlTableName, error.UrlHeaderRequiresUrl => null,
+        error.MissingQuery, error.InvalidDelimiter, error.DuplicateUrlTableName => null,
     };
 }
 
