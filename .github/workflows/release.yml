@@ -136,6 +136,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          pattern: sql-pipe-*
           merge-multiple: true
 
       - name: Create or reuse draft and upload binaries
@@ -186,6 +187,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          pattern: sql-pipe-*
           merge-multiple: true
 
       - name: Stage npm binaries
@@ -240,6 +242,7 @@ jobs:
           name: pypi-wheels
           path: wheels/*.whl
           if-no-files-found: error
+          overwrite: true
 
   # Configure the PyPI Trusted Publisher for release.yml and environment pypi,
   # then set the repository variable PYPI_TRUSTED_PUBLISHING=true. No API token.
@@ -317,6 +320,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          pattern: sql-pipe-*
           merge-multiple: true
 
       - name: Generate formula and push to tap
@@ -419,6 +423,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          pattern: sql-pipe-*
           merge-multiple: true
 
       - name: Generate PKGBUILD
@@ -509,6 +514,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          pattern: sql-pipe-*
           merge-multiple: true
 
       - name: Install nfpm
@@ -574,6 +580,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          pattern: sql-pipe-*
           merge-multiple: true
 
       - name: Install nfpm
@@ -639,6 +646,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          pattern: sql-pipe-*
           merge-multiple: true
 
       - name: Install nfpm
