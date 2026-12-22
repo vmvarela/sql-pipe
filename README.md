@@ -42,6 +42,8 @@ curl -sSL https://raw.githubusercontent.com/vmvarela/sql-pipe/master/install.sh 
 
 ```sh
 npm install -g @vmvarela/sql-pipe
+# Or run without a global installation:
+npx --yes @vmvarela/sql-pipe --version
 ```
 
 **Debian / Ubuntu (APT repository):**
@@ -57,11 +59,12 @@ sudo apt update && sudo apt install sql-pipe
 Or install a single release asset directly:
 
 ```sh
-wget https://github.com/vmvarela/sql-pipe/releases/latest/download/sql-pipe_VERSION_linux_amd64.deb
-sudo dpkg -i sql-pipe_VERSION_linux_amd64.deb
+VERSION=0.28.2
+wget "https://github.com/vmvarela/sql-pipe/releases/download/v${VERSION}/sql-pipe_${VERSION}_amd64.deb"
+sudo dpkg -i "sql-pipe_${VERSION}_amd64.deb"
 ```
 
-Replace `VERSION` with the release version (e.g. `0.26.0`) and `amd64` with your architecture (`arm64`, `arm7`, or `386`).
+Replace `VERSION` with the release version (e.g. `0.28.2`) and `amd64` with your architecture (`arm64`, `armhf`, or `i386`).
 
 **Fedora / RHEL / openSUSE (RPM repository):**
 
@@ -74,10 +77,11 @@ sudo dnf install sql-pipe
 Or install a single release asset directly:
 
 ```sh
-sudo rpm -i https://github.com/vmvarela/sql-pipe/releases/latest/download/sql-pipe_VERSION_linux_amd64.rpm
+VERSION=0.28.2
+sudo rpm -i "https://github.com/vmvarela/sql-pipe/releases/download/v${VERSION}/sql-pipe-${VERSION}-1.x86_64.rpm"
 ```
 
-Replace `VERSION` with the release version (e.g. `0.26.0`) and `amd64` with your architecture (`arm64`).
+Replace `VERSION` with the release version (e.g. `0.28.2`) and `x86_64` with `aarch64` for ARM64.
 
 **Alpine Linux (APK repository):**
 
@@ -88,14 +92,7 @@ echo "https://vmvarela.github.io/apk-packages" >> /etc/apk/repositories
 apk update && apk add sql-pipe
 ```
 
-Or install a single release asset directly:
-
-```sh
-wget https://github.com/vmvarela/sql-pipe/releases/latest/download/sql-pipe_VERSION_linux_amd64.apk
-sudo apk add --allow-untrusted sql-pipe_VERSION_linux_amd64.apk
-```
-
-Replace `VERSION` with the release version (e.g. `0.26.0`) and `amd64` with your architecture (`arm64`).
+For APK installations, use the signed repository above rather than disabling package signature verification.
 
 **Arch Linux (AUR):** install with your preferred AUR helper:
 
@@ -130,6 +127,8 @@ winget install vmvarela.sql-pipe
 scoop bucket add vmvarela https://github.com/vmvarela/scoop-bucket
 scoop install sql-pipe
 ```
+
+For maintainers, see [distribution setup](docs/distribution.md).
 
 To build from source (requires [Zig 0.17.1+](https://ziglang.org/download/)):
 

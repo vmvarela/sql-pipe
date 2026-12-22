@@ -136,6 +136,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          pattern: sql-pipe-*
           merge-multiple: true
 
       - name: Create or reuse draft and upload binaries
@@ -175,39 +176,83 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
         with:
-          node-version: 24
-          registry-url: https://registry.npmjs.org
-          package-manager-cache: false
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@v8
+          persist-credentials: false
+      - uses: vmvarela/package-distribution/.github/actions/prepare-native@186e110155aad9ff89b442a7ba6b241a8b9eb582
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          path: artifacts/
-          merge-multiple: true
-
-      - name: Stage npm binaries
-        run: |
-          mkdir -p npm-pkg/bin
-          cp -r packaging/npm/. npm-pkg/
-          cp LICENSE npm-pkg/LICENSE
-          cp artifacts/sql-pipe-x86_64-linux       npm-pkg/bin/sql-pipe-linux-x64
-          cp artifacts/sql-pipe-aarch64-linux      npm-pkg/bin/sql-pipe-linux-arm64
-          cp artifacts/sql-pipe-armv7-linux        npm-pkg/bin/sql-pipe-linux-arm
-          cp artifacts/sql-pipe-x86_64-macos       npm-pkg/bin/sql-pipe-darwin-x64
-          cp artifacts/sql-pipe-aarch64-macos      npm-pkg/bin/sql-pipe-darwin-arm64
-          cp artifacts/sql-pipe-x86_64-windows.exe npm-pkg/bin/sql-pipe-win32-x64.exe
-          chmod +x npm-pkg/bin/sql-pipe-linux-* npm-pkg/bin/sql-pipe-darwin-*
-
-      - name: Set package version
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          npm version "$VERSION" --no-git-tag-version --workspaces=false --prefix ./npm-pkg
-
+          project: sql-pipe
+          channel: npm
+          version: ${{ github.ref_name }}
+          out: npm-pkg
       - name: Publish to npm
         run: npm publish ./npm-pkg --provenance --access public
+
+  # ── Build Python wheels from the verified release ───────────────────
+  build-pypi:
+    name: Build PyPI wheels
+    needs: publish-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: vmvarela/package-distribution/.github/actions/prepare-native@186e110155aad9ff89b442a7ba6b241a8b9eb582
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          project: sql-pipe
+          channel: pypi
+          version: ${{ github.ref_name }}
+          out: wheels
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pypi-wheels
+          path: wheels/*.whl
+          if-no-files-found: error
+          overwrite: true
+
+  # Configure the PyPI Trusted Publisher for release.yml and environment pypi,
+  # then set the repository variable PYPI_TRUSTED_PUBLISHING=true. No API token.
+  publish-pypi:
+    name: Publish to PyPI
+    needs: build-pypi
+    if: ${{ vars.PYPI_TRUSTED_PUBLISHING == 'true' }}
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pypi-wheels
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  # ── Publish OCI image to GHCR ──────────────────────────────────────
+  publish-oci:
+    name: Publish OCI image (amd64/arm64)
+    needs: publish-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: vmvarela/package-distribution/.github/actions/prepare-native@186e110155aad9ff89b442a7ba6b241a8b9eb582
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          project: sql-pipe
+          channel: oci
+          version: ${{ github.ref_name }}
+          out: oci-context
+          publish-oci: 'true'
 
   # ── Update Homebrew tap ─────────────────────────────────────────────
   # Requires:
@@ -226,6 +271,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          pattern: sql-pipe-*
           merge-multiple: true
 
       - name: Generate formula and push to tap
@@ -328,6 +374,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          pattern: sql-pipe-*
           merge-multiple: true
 
       - name: Generate PKGBUILD
@@ -418,6 +465,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          pattern: sql-pipe-*
           merge-multiple: true
 
       - name: Install nfpm
@@ -483,6 +531,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          pattern: sql-pipe-*
           merge-multiple: true
 
       - name: Install nfpm
@@ -548,6 +597,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          pattern: sql-pipe-*
           merge-multiple: true
 
       - name: Install nfpm
