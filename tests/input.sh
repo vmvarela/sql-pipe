@@ -64,6 +64,37 @@ base="http://127.0.0.1:$(cat "$port_file")"
 bin=./zig-out/bin/sql-pipe
 [ "$("$bin" --url "$base/csv" 'SELECT name FROM url0')" = Ada ]
 [ "$("$bin" --url "$base/json" -I json 'SELECT name FROM url0')" = Ada ]
+printf 'age,label\n7,Local\n' > "$dir/labels.csv"
+cat > "$dir/sources.yaml" <<CATALOG
+local.labels:
+  location: labels.csv
+api.users:
+  location: $base/json
+  format: json
+api.bad:
+  location: $base/missing
+api.private:
+  location: $base/headers
+  headers_file: private.headers
+CATALOG
+printf 'X-Test: one\nX-Other: two\n' > "$dir/private.headers"
+[ "$("$bin" --sources "$dir/sources.yaml" @api.private 'SELECT name FROM api_private')" = Ada ]
+[ "$("$bin" --sources "$dir/sources.yaml" @local.labels @api.users \
+    'SELECT label, name FROM local_labels JOIN api_users USING (age)')" = Local,Ada ]
+[ "$("$bin" --sources "$dir/sources.yaml" @api.users "$dir/labels.csv" \
+    'SELECT label, name FROM labels JOIN api_users USING (age)')" = Local,Ada ]
+"$bin" --sources "$dir/sources.yaml" --inspect schema @api.users | grep -q 'api_users'
+rm "$dir/private.headers"
+for ref in @absent @api.bad @api.private; do
+    status=0
+    "$bin" --sources "$dir/sources.yaml" "$ref" 'SELECT 1' > "$dir/result" 2> "$err_file" || status=$?
+    [ "$status" -eq 1 ]
+    [ ! -s "$dir/result" ]
+done
+status=0
+"$bin" --sources "$dir/sources.yaml" @api.users @api.users 'SELECT 1' > "$dir/result" 2> "$err_file" || status=$?
+[ "$status" -eq 1 ]
+[ ! -s "$dir/result" ]
 [ "$("$bin" --url "$base/nested" \
     "SELECT json_extract(data, '\$.users[0].name'), json_extract(orders, '\$[0].total') FROM url0")" = Ada,42 ]
 [ "$("$bin" --url "$base/nested" -I json --json-path data.users 'SELECT name FROM url0')" = Ada ]

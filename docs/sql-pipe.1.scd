@@ -114,6 +114,12 @@ OPTIONS
 		code 1 and an error message. Use this to guard against
 		accidentally piping extremely large files into memory.
 
+	*--sources* <yaml>
+		Resolve @name inputs from a YAML catalog with location and optional format.
+		HTTP entries may reference a private headers_file. Relative file locations
+		are resolved relative to the catalog. Dots become
+		underscores in SQL table names.
+
 	*-u, --url* <url>
 		Fetch HTTP or HTTPS input. Use *NAME=URL* for a custom table name.
 		Use *-I* after the URL to specify its input format.

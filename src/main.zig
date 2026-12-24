@@ -148,7 +148,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     const args = init.args.toSlice(args_arena.allocator()) catch
         fatal("failed to read process arguments", stderr_writer, .usage, .{});
 
-    const args_result = args_mod.parseArgs(args_arena.allocator(), args) catch |err| {
+    const args_result = args_mod.parseArgsWithSources(args_arena.allocator(), args, io) catch |err| {
         if (args_mod.errorMessage(err)) |message| fatal("{s}", stderr_writer, .usage, .{message});
         if (err == error.MissingQuery)
             stderr_writer.writeAll("error: no SQL query provided\n") catch |werr| std.log.err("failed to write error: {}", .{werr});

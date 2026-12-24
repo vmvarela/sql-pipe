@@ -154,4 +154,9 @@ jobs:
             Write-Error "FAIL: unexpected -p output: $presult"
             exit 1
           }
+          $source = .\zig-out\bin\sql-pipe.exe --no-stdin --sources tests\fixtures\sources.yaml '@customer.data' "SELECT COUNT(*) FROM customer_data"
+          if ($LASTEXITCODE -ne 0 -or $source.Trim() -ne "3") {
+            Write-Error "FAIL: unexpected named source output: $source"
+            exit 1
+          }
           Write-Host "PASS"
