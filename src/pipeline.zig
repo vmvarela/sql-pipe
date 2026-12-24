@@ -38,7 +38,9 @@ fn loadFile(allocator: std.mem.Allocator, io: std.Io, db: *c.sqlite3, parsed: Pa
     const compressed = if (input) |f| InputFormat.isGzipExtension(f.path) else isGzip(&source.interface);
     const name = if (input) |f| f.table_name else if (parsed.urls.len + parsed.files.len > 0) "stdin" else "t";
     const kind = if (input) |f| f.format else parsed.input_format;
-    if (!compressed) return loadInput(allocator, io, db, name, kind, &source.interface, parsed, stderr);
+    var options = parsed;
+    if (input) |f| options.json_path = f.json_path orelse parsed.json_path;
+    if (!compressed) return loadInput(allocator, io, db, name, kind, &source.interface, options, stderr);
 
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var buffer: [4096]u8 = undefined;
@@ -47,7 +49,7 @@ fn loadFile(allocator: std.mem.Allocator, io: std.Io, db: *c.sqlite3, parsed: Pa
         .decompress = .init(&source.interface, .gzip, &window),
         .stderr = stderr,
     };
-    return loadInput(allocator, io, db, name, kind, &gzip.reader, parsed, stderr);
+    return loadInput(allocator, io, db, name, kind, &gzip.reader, options, stderr);
 }
 
 fn isGzip(reader: *std.Io.Reader) bool {

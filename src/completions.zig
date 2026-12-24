@@ -48,7 +48,7 @@ fn generateBash(writer: *std.Io.Writer) !void {
         \\      COMPREPLY=($(compgen -W "columns validate sample stats schema" -- "$cur"))
         \\      return
         \\      ;;
-        \\    -f|--file)
+        \\    -f|--file|--sources)
         \\      _filedir
         \\      return
         \\      ;;
@@ -89,6 +89,7 @@ fn generateBash(writer: *std.Io.Writer) !void {
         \\      --completions
         \\      --columns
         \\      --file -f
+        \\      --sources
         \\      --help -h
         \\      --profile
         \\      --schema
@@ -150,6 +151,7 @@ fn generateZsh(writer: *std.Io.Writer) !void {
         \\    '*'{-p+,--param=}'[Bind SQL named parameter :NAME as TEXT (repeatable)]:param:'
         \\    '--completions=[Generate shell completions]:shell:(bash zsh fish)'
         \\    '(-f --file)'{-f+,--file=}'[Read SQL query from file]:file:_files'
+        \\    '--sources=[Resolve named inputs from a YAML catalog]:file:_files'
         \\    '(-h --help)'{-h,--help}'[Show help message]'
         \\    '(-V --version)'{-V,--version}'[Show version]'
         \\    '*:file:_files'
@@ -211,6 +213,7 @@ fn generateFish(writer: *std.Io.Writer) !void {
         \\# Meta options
         \\complete -c sql-pipe -l completions -r -f -a "bash zsh fish" -d "Generate shell completions"
         \\complete -c sql-pipe -s f -l file -r -d "Read SQL query from file"
+        \\complete -c sql-pipe -l sources -r -d "Resolve named inputs from a YAML catalog"
         \\complete -c sql-pipe -s h -l help -d "Show help message"
         \\complete -c sql-pipe -s V -l version -d "Show version"
         \\

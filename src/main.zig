@@ -68,9 +68,7 @@ fn run(
     repl: bool,
 ) void {
     const query = parsed.query;
-    const defer_output = parsed.hasJsonPath() or (parsed.output != null and parsed.hasHttpHeaderFile());
-    const atomic_load = defer_output and parsed.save_path != null;
-    const ready_output = if (defer_output) null else openOutput(io, parsed.output, stderr_writer, .{});
+    const atomic_load = parsed.save_path != null;
 
     const db = sqlite_mod.openDb(parsed.disk, parsed.save_path, stderr_writer);
     defer _ = c.sqlite3_close(db);
@@ -79,7 +77,7 @@ fn run(
     const start_ts = std.Io.Timestamp.now(io, .awake);
     const total_rows = pipeline.loadPipelineInputs(allocator, io, db, parsed, stderr_writer);
 
-    const output = ready_output orelse openOutput(io, parsed.output, stderr_writer, .{ .truncate = !atomic_load });
+    const output = openOutput(io, parsed.output, stderr_writer, .{ .truncate = !atomic_load });
     defer if (parsed.output != null) output.close(io);
     if (atomic_load) {
         const truncate = parsed.output != null and (output.stat(io) catch |err|
@@ -148,7 +146,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     const args = init.args.toSlice(args_arena.allocator()) catch
         fatal("failed to read process arguments", stderr_writer, .usage, .{});
 
-    const args_result = args_mod.parseArgs(args_arena.allocator(), args) catch |err| {
+    const args_result = args_mod.parseArgsWithSources(args_arena.allocator(), args, io) catch |err| {
         if (args_mod.errorMessage(err)) |message| fatal("{s}", stderr_writer, .usage, .{message});
         if (err == error.MissingQuery)
             stderr_writer.writeAll("error: no SQL query provided\n") catch |werr| std.log.err("failed to write error: {}", .{werr});

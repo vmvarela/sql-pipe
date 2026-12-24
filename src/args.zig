@@ -1,5 +1,6 @@
 const std = @import("std");
 const format = @import("format.zig");
+const sources = @import("sources.zig");
 
 const InputFormat = format.InputFormat;
 const OutputFormat = format.OutputFormat;
@@ -21,6 +22,7 @@ pub const FileInput = struct {
     path: []const u8,
     table_name: []const u8,
     format: InputFormat,
+    json_path: ?[]const u8 = null,
 };
 
 pub const UrlInput = struct {
@@ -82,6 +84,8 @@ pub const ParseError = error{
     ExplainWithOutput,
     InvalidParam,
     ParamsIncompatibleMode,
+    InvalidSourceCatalog,
+    UnknownSource,
 };
 
 pub const ParsedArgs = struct {
@@ -115,19 +119,6 @@ pub const ParsedArgs = struct {
     pub fn hasLocalJson(self: ParsedArgs, include_stdin: bool) bool {
         if (include_stdin and self.input_format == .json) return true;
         for (self.files) |file| if (file.format == .json) return true;
-        return false;
-    }
-
-    pub fn hasJsonPath(self: ParsedArgs) bool {
-        if (self.json_path != null) return true;
-        for (self.urls) |url| if (url.json_path != null) return true;
-        return false;
-    }
-
-    pub fn hasHttpHeaderFile(self: ParsedArgs) bool {
-        for (self.urls) |url| {
-            for (url.headers) |header| if (std.mem.startsWith(u8, header, "@")) return true;
-        }
         return false;
     }
 };
@@ -199,7 +190,7 @@ pub fn errorMessage(err: (ParseError || std.mem.Allocator.Error)) ?[]const u8 {
         error.MissingJsonFlagValue => "--json-path requires a value",
         error.JsonPathRequiresJson => "--json-path requires -I json",
         error.InvalidXmlName => "--xml-root and --xml-row must be valid XML element names (letter/underscore first, then letters/digits/-/._/:)",
-        error.DuplicateTableName => "duplicate table name — file arguments must have unique basenames",
+        error.DuplicateTableName, error.DuplicateUrlTableName => "duplicate table name — input table names must be unique",
         error.TableWithNonCsv => "--table requires CSV or TSV output format (not compatible with --json, -O json, etc.)",
         error.InvalidSavePath => "--save requires a non-empty file path",
         error.SaveIncompatibleMode => "--save cannot be combined with special modes",
@@ -213,8 +204,10 @@ pub fn errorMessage(err: (ParseError || std.mem.Allocator.Error)) ?[]const u8 {
         error.ReplWithQueryFile => "--repl cannot be combined with -f/--file",
         error.ReplWithOutput => "--repl cannot be combined with --output",
         error.ReplIncompatibleExplain => "--repl cannot be combined with --explain",
+        error.InvalidSourceCatalog => "invalid --sources catalog (expected YAML mappings of names to location, optional format, json_path and headers_file)",
+        error.UnknownSource => "unknown source reference in --sources catalog",
         error.OutOfMemory => "out of memory",
-        error.MissingQuery, error.InvalidDelimiter, error.DuplicateUrlTableName => null,
+        error.MissingQuery, error.InvalidDelimiter => null,
     };
 }
 
@@ -233,6 +226,7 @@ pub fn printUsage(writer: *std.Io.Writer) !void {
         \\for joins: e.g. cat data.csv | sql-pipe lookup.csv 'SELECT ... FROM t JOIN lookup ...'
         \\
         \\Options:
+        \\  --sources <yaml>             Resolve @name inputs using this local catalog
         \\  -d, --delimiter <string>     Input field delimiter for CSV: 1–8 chars (default: ,)
         \\  --tsv                        Alias for --delimiter '\t'
         \\  -I, --input-format <fmt>     Input format: csv (default), tsv, json, ndjson, xml, yaml, parquet
@@ -417,7 +411,12 @@ fn parseUrl(allocator: std.mem.Allocator, value: []const u8, index: usize) !UrlI
 }
 
 pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) (ParseError || std.mem.Allocator.Error)!ArgsResult {
+    return parseArgsWithSources(allocator, args, null);
+}
+
+pub fn parseArgsWithSources(allocator: std.mem.Allocator, args: []const [:0]const u8, io: ?std.Io) (ParseError || std.mem.Allocator.Error)!ArgsResult {
     var p: ParsedArgs = .{};
+    var catalog_path: ?[]const u8 = null;
     var repl = false;
     var output_explicit = false;
     var body_size_set = false;
@@ -439,7 +438,10 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) (Pars
             for (remaining) |path| try positional.append(allocator, path);
             break;
         }
-        if (opt.is("-d") or opt.is("--delimiter")) {
+        if (opt.is("--sources")) {
+            if (catalog_path != null) return error.InvalidSourceCatalog;
+            catalog_path = try opt.value(error.InvalidSourceCatalog);
+        } else if (opt.is("-d") or opt.is("--delimiter")) {
             p.delimiter = try parseDelimiter(try opt.value(error.InvalidDelimiter));
         } else if (opt.is("-O") or opt.is("--output-format")) {
             p.output_format = try OutputFormat.parse(try opt.value(error.InvalidOutputFormat));
@@ -557,31 +559,63 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) (Pars
         p.output_format = OutputFormat.fromExtension(p.output.?) orelse .csv;
     p.params = params.items;
     p.input_format = global_format orelse .csv;
-    p.urls = urls.items;
     const needs_query = !repl and inspect == null and p.query_file == null;
     const query = if (needs_query) positional.pop() else null;
-    const files = try allocator.alloc(FileInput, positional.items.len);
+    var catalog = if (catalog_path) |path| try sources.read(allocator, io orelse return error.InvalidSourceCatalog, path) else null;
+    defer if (catalog) |*value| value.deinit();
+    var files: std.ArrayList(FileInput) = .empty;
     var seen = std.StringHashMap(void).init(allocator);
     defer seen.deinit();
-    for (files, positional.items) |*file, path| {
-        file.* = .{
+    for (positional.items) |path| {
+        var input: FileInput = .{
             .path = path,
             .table_name = tableNameFromPath(path),
             .format = global_format orelse InputFormat.fromExtension(path) orelse .csv,
         };
-        if ((try seen.getOrPut(file.table_name)).found_existing) return error.DuplicateTableName;
+        if (catalog != null and std.mem.startsWith(u8, path, "@")) {
+            const source = catalog.?.get(path[1..]) orelse return error.UnknownSource;
+            const name = try sources.tableName(allocator, path[1..]);
+            if (sources.isRemote(source.location)) {
+                const source_headers: []const []const u8 = if (source.headers_file) |header_path| blk: {
+                    const path_value = try sources.localPath(allocator, catalog_path.?, header_path);
+                    const header = try std.fmt.allocPrint(allocator, "@{s}", .{path_value});
+                    break :blk try allocator.dupe([]const u8, &.{header});
+                } else &.{};
+                try urls.append(allocator, .{
+                    .url = source.location,
+                    .table_name = name,
+                    .format = source.format orelse global_format,
+                    .json_path = source.json_path,
+                    .headers = source_headers,
+                });
+                continue;
+            }
+            const location = try sources.localPath(allocator, catalog_path.?, source.location);
+            input = .{
+                .path = location,
+                .table_name = name,
+                .format = source.format orelse global_format orelse InputFormat.fromExtension(location) orelse .csv,
+                .json_path = source.json_path,
+            };
+        }
+        if ((try seen.getOrPut(try tableKey(allocator, input.table_name))).found_existing) return error.DuplicateTableName;
+        try files.append(allocator, input);
     }
-    p.files = files;
-    const effective = if (files.len == 0) p.input_format else files[0].format;
+    p.files = files.items;
+    p.urls = urls.items;
+    const effective = if (p.files.len == 0) p.input_format else p.files[0].format;
     try validate(p, inspect, repl, effective, body_size_set);
     for (p.urls) |url| {
-        if ((try seen.getOrPut(url.table_name)).found_existing) return error.DuplicateUrlTableName;
+        if ((try seen.getOrPut(try tableKey(allocator, url.table_name))).found_existing) return error.DuplicateUrlTableName;
     }
     if (seen.contains("stdin")) return error.DuplicateTableName;
 
     if (inspect) |mode| {
         if (repl) return error.ReplIncompatibleMode;
-        if (mode != .stats and mode != .schema) p.input_format = effective;
+        if (mode != .stats and mode != .schema) {
+            p.input_format = effective;
+            if (p.files.len > 0) p.json_path = p.files[0].json_path orelse p.json_path;
+        }
         return .{ .inspect = .{ .parsed = p, .mode = mode, .deprecated = deprecated } };
     }
     if (repl) {
@@ -620,6 +654,9 @@ fn validate(p: ParsedArgs, inspect: ?InspectMode, repl: bool, effective: InputFo
     }
     const single_input = inspect == .columns or inspect == .validate or inspect == .sample;
     var accepts_json_path = if (single_input) effective == .json else p.hasLocalJson(!p.no_stdin);
+    for (p.files) |file| {
+        if (file.json_path != null and file.format != .json) return error.JsonPathRequiresJson;
+    }
     for (p.urls) |url| {
         if (url.format == null or url.format == .json) {
             accepts_json_path = true;
@@ -650,6 +687,12 @@ fn setParam(allocator: std.mem.Allocator, params: *std.ArrayList(SqlParam), para
         }
     }
     try params.append(allocator, param);
+}
+
+fn tableKey(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
+    const key = try allocator.dupe(u8, name);
+    for (key) |*ch| ch.* = std.ascii.toLower(ch.*);
+    return key;
 }
 
 fn tableNameFromPath(path: []const u8) []const u8 {

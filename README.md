@@ -154,6 +154,35 @@ Run `zig build unit-test -Dbundle-sqlite=true` for the unit tests. On Linux and 
 
 Input comes from stdin or file arguments. For CSV and TSV, the first row must be a header — those column names become the schema. Results go to stdout as comma-separated values by default.
 
+### Named sources
+
+Use a local YAML catalog to reuse file and HTTP inputs without repeating their locations:
+
+```yaml
+ventas:
+  location: data/sales.csv
+github.release:
+  location: https://api.github.com/repos/vmvarela/sql-pipe/releases/latest
+  format: json
+```
+
+```sh
+sql-pipe --sources sources.yaml @ventas @github.release \
+    'SELECT COUNT(*), tag_name FROM ventas CROSS JOIN github_release'
+```
+
+Each entry has a `location` and optional `format`. For nested JSON, `json_path: data.items` selects the rows for that source, whether local or HTTP. Local paths are relative to the catalog.
+HTTP sources can also specify `headers_file: private.headers` (relative to the catalog);
+it uses the existing private header-file mechanism. Keep credential values out of the catalog
+and do not commit the header file. Use only catalogs you trust.
+HTTP inputs use the same fetching and loading logic as `--url`.
+Dots in source names become underscores in SQL table names.
+Only requested entries are loaded; other file arguments continue to work as before.
+References are resolved only when `--sources` is supplied (use `./@filename` for a literal file).
+Quote references in PowerShell, e.g. `'@github.release'`.
+This initial catalog is local and read-only; pagination and persistent caching are not part of it.
+If input loading fails, an existing output file is not truncated and imports into a saved database are rolled back.
+
 ### URL input
 
 Each `--url` creates a table named by its position, starting with `url0`. Use `NAME=URL` to choose a name. The format override `-I` and repeated `--http-header` options apply to the preceding URL. The default response limit is 100 MiB per URL.
