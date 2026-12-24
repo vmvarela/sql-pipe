@@ -65,12 +65,24 @@ bin=./zig-out/bin/sql-pipe
 [ "$("$bin" --url "$base/csv" 'SELECT name FROM url0')" = Ada ]
 [ "$("$bin" --url "$base/json" -I json 'SELECT name FROM url0')" = Ada ]
 printf 'age,label\n7,Local\n' > "$dir/labels.csv"
+printf '%s\n' '{"items":[{"id":1,"label":"Local"}]}' > "$dir/local.json"
 cat > "$dir/sources.yaml" <<CATALOG
 local.labels:
   location: labels.csv
 api.users:
   location: $base/json
   format: json
+api.nested_users:
+  location: $base/nested
+  json_path: data.users
+api.orders:
+  location: $base/nested
+  json_path: orders
+local.items:
+  location: local.json
+  json_path: items
+API.USERS:
+  location: $base/json
 api.bad:
   location: $base/missing
 api.private:
@@ -84,6 +96,9 @@ printf 'X-Test: one\nX-Other: two\n' > "$dir/private.headers"
 [ "$("$bin" --sources "$dir/sources.yaml" @api.users "$dir/labels.csv" \
     'SELECT label, name FROM labels JOIN api_users USING (age)')" = Local,Ada ]
 "$bin" --sources "$dir/sources.yaml" --inspect schema @api.users | grep -q 'api_users'
+[ "$("$bin" --sources "$dir/sources.yaml" @api.nested_users @api.orders @local.items \
+    'SELECT name, total, label FROM api_nested_users JOIN api_orders USING (id) JOIN local_items USING (id)')" = Ada,42,Local ]
+[ "$("$bin" --sources "$dir/sources.yaml" --inspect columns @local.items)" = $'id\nlabel' ]
 rm "$dir/private.headers"
 for ref in @absent @api.bad @api.private; do
     status=0
@@ -95,6 +110,10 @@ status=0
 "$bin" --sources "$dir/sources.yaml" @api.users @api.users 'SELECT 1' > "$dir/result" 2> "$err_file" || status=$?
 [ "$status" -eq 1 ]
 [ ! -s "$dir/result" ]
+status=0
+"$bin" --sources "$dir/sources.yaml" @api.users @API.USERS 'SELECT 1' > "$dir/result" 2> "$err_file" || status=$?
+[ "$status" -eq 1 ]
+grep -q 'duplicate table name' "$err_file"
 [ "$("$bin" --url "$base/nested" \
     "SELECT json_extract(data, '\$.users[0].name'), json_extract(orders, '\$[0].total') FROM url0")" = Ada,42 ]
 [ "$("$bin" --url "$base/nested" -I json --json-path data.users 'SELECT name FROM url0')" = Ada ]
@@ -122,6 +141,22 @@ reject_path() {
     [ ! -e "$dir/data.db-journal" ]
     [ "$("${saved[@]}" "SELECT name FROM sqlite_master WHERE type = 'table'")" = existing ]
 }
+status=0
+"${saved[@]}" --output "$report" --sources "$dir/sources.yaml" @api.users @api.bad 'SELECT 1' 2>"$err_file" || status=$?
+[ "$status" -eq 1 ]
+grep -q 'HTTP 404' "$err_file"
+[ "$(cat "$report")" = previous ]
+[ ! -e "$dir/data.db-journal" ]
+[ "$("${saved[@]}" "SELECT name FROM sqlite_master WHERE type = 'table'")" = existing ]
+status=0
+"${saved[@]}" --output "$report" --url "good=$base/json" --url "bad=$base/missing" 'SELECT 1' 2>"$err_file" || status=$?
+[ "$status" -eq 1 ]
+[ "$(cat "$report")" = previous ]
+[ "$("${saved[@]}" "SELECT name FROM sqlite_master WHERE type = 'table'")" = existing ]
+status=0
+"$bin" --no-stdin --output "$report" --sources "$dir/sources.yaml" @api.bad 'SELECT 1' 2>"$err_file" || status=$?
+[ "$status" -eq 1 ]
+[ "$(cat "$report")" = previous ]
 reject_path --json-path items --url "$base/csv"
 reject_path --json-path items --url "$base/csv" --url "$base/csv"
 reject_path --url "$base/csv" --url "$base/csv" --json-path items

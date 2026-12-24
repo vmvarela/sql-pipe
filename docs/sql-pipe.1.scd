@@ -116,7 +116,7 @@ OPTIONS
 
 	*--sources* <yaml>
 		Resolve @name inputs from a YAML catalog with location and optional format.
-		HTTP entries may reference a private headers_file. Relative file locations
+		JSON entries may specify json_path. HTTP entries may reference a private headers_file. Relative file locations
 		are resolved relative to the catalog. Dots become
 		underscores in SQL table names.
 

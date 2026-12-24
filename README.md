@@ -171,7 +171,7 @@ sql-pipe --sources sources.yaml @ventas @github.release \
     'SELECT COUNT(*), tag_name FROM ventas CROSS JOIN github_release'
 ```
 
-Each entry has a `location` and an optional `format`. Local paths are relative to the catalog.
+Each entry has a `location` and optional `format`. For nested JSON, `json_path: data.items` selects the rows for that source, whether local or HTTP. Local paths are relative to the catalog.
 HTTP sources can also specify `headers_file: private.headers` (relative to the catalog);
 it uses the existing private header-file mechanism. Keep credential values out of the catalog
 and do not commit the header file. Use only catalogs you trust.
@@ -181,6 +181,7 @@ Only requested entries are loaded; other file arguments continue to work as befo
 References are resolved only when `--sources` is supplied (use `./@filename` for a literal file).
 Quote references in PowerShell, e.g. `'@github.release'`.
 This initial catalog is local and read-only; pagination and persistent caching are not part of it.
+If input loading fails, an existing output file is not truncated and imports into a saved database are rolled back.
 
 ### URL input
 
