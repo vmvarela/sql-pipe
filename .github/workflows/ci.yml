@@ -120,8 +120,8 @@ jobs:
         run: |
           bin=./zig-out/bin/sql-pipe
           if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
-          result=$("$bin" --no-stdin tests/fixtures/bool_v2.parquet 'SELECT COUNT(*), SUM(active) FROM bool_v2')
-          [[ "${result%$'\r'}" == "16,8" ]]
+          result=$("$bin" --no-stdin tests/fixtures/bool_v2.parquet "SELECT COUNT(*), SUM(active), group_concat(active,'') FROM (SELECT active FROM bool_v2 ORDER BY rowid)")
+          [[ "${result%$'\r'}" == "16,8,1010101010101010" ]]
 
       - name: Integration tests (build.zig)
         if: runner.os != 'Windows'
