@@ -6,8 +6,8 @@
     .paths = .{"."},
     .dependencies = .{
         .zig_xml = .{
-            .url = "https://github.com/ianprime0509/zig-xml/archive/4beab29d68ab308af4bd12a4fc4187c24fdad0d6.tar.gz",
-            .hash = "xml-0.2.2-ZTbP35N4AgAN3HBgWmBp_LAQ0MIPKW17GAGMwx4DHGYK",
+            .url = "https://github.com/ianprime0509/zig-xml/archive/62c72dd90e09e9ddca1ab8928f23a49955c20198.tar.gz",
+            .hash = "xml-0.2.2-ZTbP3w2jAgDEEObAOxXeBYmvxq-4l3N9gIFMzz9Qmx38",
         },
         .zig_parquet = .{
             .url = "https://github.com/akeating/zig-parquet/releases/download/v0.3.0/zig-parquet-v0.3.0.tar.gz",
