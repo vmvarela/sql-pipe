@@ -21,7 +21,7 @@ pub fn fetchUrl(
     headers: []const []const u8,
     max_body_size: usize,
     status_code: *?u16,
-) error{ HttpHeaderFileFailed, InvalidUrl, InvalidHttpHeader, UrlFetchFailed }!FetchResult {
+) error{ HttpHeaderFileFailed, InvalidUrl, InvalidHttpHeader, UrlFetchFailed, UrlFetchTimeout, UrlFetchProxyFailed, UrlFetchTlsFailed, UrlFetchRedirectBlocked }!FetchResult {
     const uri = std.Uri.parse(url) catch return error.InvalidUrl;
     if ((!std.ascii.eqlIgnoreCase(uri.scheme, "http") and !std.ascii.eqlIgnoreCase(uri.scheme, "https")) or uri.host == null)
         return error.InvalidUrl;
@@ -50,6 +50,17 @@ pub fn fetchUrl(
             };
         }
     }
+
+    // A caller-supplied Accept-Encoding suppresses kite's transparent
+    // decompression and would hand the parser a compressed body, so drop it
+    // and let kite negotiate gzip/deflate itself.
+    var kept: usize = 0;
+    for (request_headers.items) |header| {
+        if (std.ascii.eqlIgnoreCase(header.name, "Accept-Encoding")) continue;
+        request_headers.items[kept] = header;
+        kept += 1;
+    }
+    request_headers.shrinkRetainingCapacity(kept);
 
     const remaining_redirects: usize = if (request_headers.items.len == 0) 5 else 0;
     return fetchWithKite(allocator, url, request_headers.items, max_body_size, status_code, remaining_redirects);
@@ -116,21 +127,110 @@ fn appendRequestHeader(
     const name = std.mem.trim(u8, header[0..colon], " \t");
     const value = std.mem.trim(u8, header[colon + 1 ..], " \t");
     if (!isSafeHeaderName(name) or hasNewline(value)) return error.InvalidHttpHeader;
+    // Framing headers are managed by the HTTP client; forwarding caller
+    // values would risk request smuggling.
+    if (std.ascii.eqlIgnoreCase(name, "Content-Length") or
+        std.ascii.eqlIgnoreCase(name, "Transfer-Encoding")) return error.InvalidHttpHeader;
     try request_headers.append(allocator, .{ .name = name, .value = value });
 }
-
 
 /// Whole-request deadline for a single HTTP source, including redirects.
 /// Matches the 30s default asked for in #193; a `--timeout` flag is left
 /// for that issue so this change stays a transport swap.
 const total_timeout_seconds = 30;
 
-const proxy_env_vars = [_][:0]const u8{
-    "http_proxy",  "HTTP_PROXY",
-    "https_proxy", "HTTPS_PROXY",
-    "all_proxy",   "ALL_PROXY",
-    "no_proxy",    "NO_PROXY",
-};
+fn envValue(name: [:0]const u8) ?[]const u8 {
+    const value = std.c.getenv(name) orelse return null;
+    return std.mem.span(value);
+}
+
+/// Proxy configured for one URL scheme, following curl precedence
+/// (lowercase scheme variable, uppercase, then all_proxy/ALL_PROXY).
+/// Only the variable matching the URL scheme is read, so a malformed
+/// https_proxy cannot break plain http fetches and vice versa.
+/// An empty value disables the proxy, as in curl.
+fn proxyForScheme(scheme: []const u8) ?[]const u8 {
+    const names: [4][:0]const u8 = if (std.ascii.eqlIgnoreCase(scheme, "https"))
+        .{ "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY" }
+    else
+        .{ "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY" };
+    for (names) |name| {
+        if (envValue(name)) |value| {
+            if (value.len == 0) return null;
+            return value;
+        }
+    }
+    return null;
+}
+
+/// Only http/https proxies are in scope (#303); kite would also accept
+/// SOCKS5 via the environment, which changes where DNS resolves, so
+/// other schemes are rejected instead of silently enabled.
+fn proxySchemeAllowed(value: []const u8) bool {
+    const sep = std.mem.indexOf(u8, value, "://") orelse return true; // bare host:port
+    const scheme = value[0..sep];
+    return std.ascii.eqlIgnoreCase(scheme, "http") or std.ascii.eqlIgnoreCase(scheme, "https");
+}
+
+fn hostOf(url: []const u8, buf: *[256]u8) ?[]const u8 {
+    const uri = std.Uri.parse(url) catch return null;
+    const component = uri.host orelse return null;
+    const raw = component.toRaw(buf) catch return null;
+    if (raw.len >= 2 and raw[0] == '[' and raw[raw.len - 1] == ']') return raw[1 .. raw.len - 1];
+    return raw;
+}
+
+/// Loopback, private, link-local (incl. cloud metadata 169.254.169.254),
+/// CGNAT and unspecified addresses, plus localhost names.
+fn isPrivateHost(host: []const u8) bool {
+    if (std.ascii.eqlIgnoreCase(host, "localhost") or
+        std.ascii.endsWithIgnoreCase(host, ".localhost")) return true;
+    if (std.Io.net.IpAddress.parseIp4(host, 0)) |addr| {
+        const o = addr.ip4.bytes;
+        return o[0] == 0 or o[0] == 10 or o[0] == 127 or
+            (o[0] == 172 and o[1] >= 16 and o[1] <= 31) or
+            (o[0] == 192 and o[1] == 168) or
+            (o[0] == 169 and o[1] == 254) or
+            (o[0] == 100 and o[1] >= 64 and o[1] <= 127) or
+            (o[0] == 192 and o[1] == 0 and o[2] == 0);
+    } else |_| {}
+    if (std.Io.net.IpAddress.parseIp6(host, 0)) |addr| {
+        const b = addr.ip6.bytes;
+        var head_all_zero = true;
+        for (b[0..15]) |byte| head_all_zero = head_all_zero and byte == 0;
+        const loopback = head_all_zero and b[15] == 1;
+        const unspecified = head_all_zero and b[15] == 0;
+        const link_local = b[0] == 0xfe and (b[1] & 0xc0) == 0x80;
+        const unique_local = (b[0] & 0xfe) == 0xfc;
+        // IPv4-mapped ::ffff:a.b.c.d inherits the IPv4 classification.
+        var mapped = b[10] == 0xff and b[11] == 0xff;
+        for (b[0..10]) |byte| mapped = mapped and byte == 0;
+        if (mapped) {
+            var v4_buf: [16]u8 = undefined;
+            const v4 = std.fmt.bufPrint(&v4_buf, "{d}.{d}.{d}.{d}", .{ b[12], b[13], b[14], b[15] }) catch return true;
+            return isPrivateHost(v4);
+        }
+        return loopback or unspecified or link_local or unique_local;
+    } else |_| {}
+    return false;
+}
+
+/// Redirect policy: never downgrade https to http, and never let a public
+/// origin redirect into loopback/private/metadata space. A URL the user
+/// wrote explicitly is not filtered, and redirects within private space
+/// (local development) keep working.
+fn checkRedirect(_: ?*anyopaque, info: kite.Client.RedirectInfo) anyerror!kite.Client.RedirectDecision {
+    const from = std.Uri.parse(info.from_url) catch return error.RedirectBlocked;
+    const to = std.Uri.parse(info.to_url) catch return error.RedirectBlocked;
+    if (std.ascii.eqlIgnoreCase(from.scheme, "https") and
+        std.ascii.eqlIgnoreCase(to.scheme, "http")) return error.RedirectBlocked;
+    var from_buf: [256]u8 = undefined;
+    var to_buf: [256]u8 = undefined;
+    const from_host = hostOf(info.from_url, &from_buf) orelse return error.RedirectBlocked;
+    const to_host = hostOf(info.to_url, &to_buf) orelse return error.RedirectBlocked;
+    if (isPrivateHost(to_host) and !isPrivateHost(from_host)) return error.RedirectBlocked;
+    return .follow;
+}
 
 fn fetchWithKite(
     allocator: std.mem.Allocator,
@@ -139,7 +239,8 @@ fn fetchWithKite(
     max_body_size: usize,
     status_code: *?u16,
     remaining_redirects: usize,
-) error{ InvalidUrl, InvalidHttpHeader, UrlFetchFailed }!FetchResult {
+) error{ InvalidUrl, InvalidHttpHeader, UrlFetchFailed, UrlFetchTimeout, UrlFetchProxyFailed, UrlFetchTlsFailed, UrlFetchRedirectBlocked }!FetchResult {
+    const uri = std.Uri.parse(url) catch return error.InvalidUrl;
     const rt = zio.Runtime.init(allocator, .{}) catch return error.UrlFetchFailed;
     defer rt.deinit();
 
@@ -147,21 +248,24 @@ fn fetchWithKite(
         // GitHub's API rejects requests without a User-Agent (HTTP 403).
         .user_agent = "sql-pipe/" ++ @import("build_options").version,
         .default_timeout = .fromSeconds(total_timeout_seconds),
+        .check_redirect = .{ .check = checkRedirect },
     });
     defer client.deinit();
 
-    // Honor the conventional proxy environment variables (#303). Only the
-    // proxy variables are copied into the map kite reads; values are never
-    // logged. An invalid proxy value fails the fetch instead of silently
-    // connecting directly.
-    var env_map = std.process.Environ.Map.init(allocator);
-    defer env_map.deinit();
-    for (proxy_env_vars) |name| {
-        if (std.c.getenv(name)) |value| {
-            env_map.put(name, std.mem.span(value)) catch return error.UrlFetchFailed;
-        }
+    // Honor the conventional proxy environment variables (#303) for this
+    // URL's scheme only. Values are never logged; an invalid value for the
+    // scheme in use fails the fetch instead of silently connecting direct.
+    if (proxyForScheme(uri.scheme)) |proxy| {
+        if (!proxySchemeAllowed(proxy)) return error.UrlFetchProxyFailed;
+        const set_result = if (std.ascii.eqlIgnoreCase(uri.scheme, "https"))
+            client.setHttpsProxy(proxy)
+        else
+            client.setHttpProxy(proxy);
+        set_result catch return error.UrlFetchProxyFailed;
     }
-    client.initDefaultProxies(&env_map) catch return error.UrlFetchFailed;
+    if (envValue("no_proxy") orelse envValue("NO_PROXY")) |no_proxy| {
+        if (no_proxy.len != 0) client.setNoProxy(no_proxy) catch return error.UrlFetchProxyFailed;
+    }
 
     // Redirects are only followed without custom headers (see fetchUrl), so
     // credentials from --http-header / header files are never forwarded to a
@@ -173,16 +277,32 @@ fn fetchWithKite(
         .max_redirects = @intCast(remaining_redirects),
         .max_body_bytes = .{ .limited = max_body_size },
         .close_connection = true,
-    }) catch return error.UrlFetchFailed;
+    }) catch |err| return switch (err) {
+        error.Timeout, error.Canceled => error.UrlFetchTimeout,
+        error.ProxyAuthRequired, error.ProxyConnectFailed, error.InvalidProxyCredentials, error.UnsupportedProxyScheme => error.UrlFetchProxyFailed,
+        error.CertificateHostMismatch, error.CertificateIssuerNotFound, error.TlsConnectionTruncated => error.UrlFetchTlsFailed,
+        error.RedirectBlocked, error.UnixSocketRedirectBlocked, error.AddressBlocked => error.UrlFetchRedirectBlocked,
+        error.ManagedHeaderConflict, error.DuplicateHostHeader => error.InvalidHttpHeader,
+        else => blk: {
+            // TLS handshake/record failures surface as generic I/O errors
+            // from the tls stack; on an https URL with no better signal,
+            // still report the generic failure rather than guessing.
+            break :blk error.UrlFetchFailed;
+        },
+    };
 
     const status = kite.statusCode(response.status);
     if (status < 200 or status >= 300) {
-        status_code.* = status;
         response.deinit();
+        if (status == 407) return error.UrlFetchProxyFailed;
+        status_code.* = status;
         return error.UrlFetchFailed;
     }
 
+    // Format detection uses the final URL after redirects when the
+    // Content-Type does not decide it.
     const detected_format = detectFormatFromContentType(response.headers.get("content-type")) orelse
+        detectFormatFromUrl(response.final_url) orelse
         detectFormatFromUrl(url) orelse .csv;
 
     const body = response.body;
@@ -274,3 +394,33 @@ test "HTTP header files enforce the per-file 64 KiB limit" {
     );
 }
 
+test "redirect policy blocks https downgrade and public-to-private hops" {
+    const info = struct {
+        fn make(from: []const u8, to: []const u8) kite.Client.RedirectInfo {
+            return .{ .status = .found, .from_url = from, .to_url = to, .to_origin = undefined, .hops = 1 };
+        }
+    }.make;
+    try std.testing.expectError(error.RedirectBlocked, checkRedirect(null, info("https://example.com/a", "http://example.com/b")));
+    try std.testing.expectEqual(.follow, try checkRedirect(null, info("http://example.com/a", "https://example.com/b")));
+    try std.testing.expectEqual(.follow, try checkRedirect(null, info("https://example.com/a", "https://cdn.example.com/b")));
+    try std.testing.expectError(error.RedirectBlocked, checkRedirect(null, info("https://example.com/a", "http://169.254.169.254/latest/meta-data/")));
+    try std.testing.expectError(error.RedirectBlocked, checkRedirect(null, info("http://example.com/a", "http://127.0.0.1:8080/admin")));
+    try std.testing.expectError(error.RedirectBlocked, checkRedirect(null, info("http://example.com/a", "http://[::1]/admin")));
+    try std.testing.expectEqual(.follow, try checkRedirect(null, info("http://127.0.0.1:8080/a", "http://127.0.0.1:8080/b")));
+    try std.testing.expectEqual(.follow, try checkRedirect(null, info("http://localhost:8080/a", "http://127.0.0.1:8080/b")));
+}
+
+test "private host classification" {
+    for ([_][]const u8{ "127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "localhost", "foo.localhost", "::1", "fe80::1", "fd00::1", "::ffff:127.0.0.1" }) |host|
+        try std.testing.expect(isPrivateHost(host));
+    for ([_][]const u8{ "8.8.8.8", "172.32.0.1", "100.128.0.1", "example.com", "2606:4700:4700::1111" }) |host|
+        try std.testing.expect(!isPrivateHost(host));
+}
+
+test "proxy scheme restriction" {
+    try std.testing.expect(proxySchemeAllowed("http://proxy:8080"));
+    try std.testing.expect(proxySchemeAllowed("https://proxy:8443"));
+    try std.testing.expect(proxySchemeAllowed("proxy:8080"));
+    try std.testing.expect(!proxySchemeAllowed("socks5h://proxy:1080"));
+    try std.testing.expect(!proxySchemeAllowed("socks5://proxy:1080"));
+}
