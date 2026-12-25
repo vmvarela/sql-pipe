@@ -35,7 +35,8 @@ jobs:
           key: zig-cache-${{ matrix.os }}-${{ hashFiles('build.zig', 'build.zig.zon') }}
           restore-keys: zig-cache-${{ matrix.os }}-
 
-      - name: Download SQLite amalgamation
+      - &download-sqlite
+        name: Download SQLite amalgamation
         shell: bash
         run: |
           mkdir -p lib
@@ -52,7 +53,8 @@ jobs:
           print('SQLite amalgamation ready')
           "
 
-      - name: Download libyaml amalgamation
+      - &download-libyaml
+        name: Download libyaml amalgamation
         shell: bash
         run: |
           mkdir -p lib/yaml
@@ -162,3 +164,67 @@ jobs:
             exit 1
           }
           Write-Host "PASS"
+
+  cross-compile:
+    name: Cross-compile (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-linux-musl
+          - aarch64-linux-musl
+          - arm-linux-musleabihf
+          - riscv64-linux-musl
+          - x86-linux-musl
+          - x86_64-macos
+          - aarch64-macos
+          - x86_64-windows-gnu
+          - aarch64-windows-gnu
+          - x86-windows-gnu
+          - x86_64-freebsd
+          - aarch64-freebsd
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          cache-key: checked-${{ matrix.target }}
+          use-cache: ${{ matrix.target != 'arm-linux-musleabihf' }}
+      - *download-sqlite
+      - *download-libyaml
+      - name: Build release binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -o pipefail
+          zig build -Dbundle-sqlite=true -Dtarget="$TARGET" -Doptimize=ReleaseSafe 2>&1 | tee build.log
+          binary=zig-out/bin/sql-pipe
+          if [[ "$TARGET" == *-windows-* ]]; then binary+=.exe; fi
+          test -s "$binary"
+          file "$binary"
+          if grep -Eq '(^|[[:space:]])error:|may lead to undefined behaviour' build.log; then
+            echo "Compiler reported an error or undefined-behavior warning"
+            exit 1
+          fi
+
+      - name: ARMv7 HTTP smoke test
+        if: ${{ !cancelled() && matrix.target == 'arm-linux-musleabihf' }}
+        shell: bash
+        run: |
+          test -s zig-out/bin/sql-pipe
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory tests/fixtures &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --noproxy '*' --retry 5 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8765/customers.csv >/dev/null
+          result=$(NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 qemu-arm zig-out/bin/sql-pipe --no-stdin --url customers=http://127.0.0.1:8765/customers.csv "SELECT COUNT(*) FROM customers")
+          test "$result" = 3
