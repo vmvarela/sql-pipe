@@ -18,7 +18,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         {
             const stream = try server.accept(io);
             defer stream.socket.close(io);
-            try serve(io, stream, &redirect_target_hits);
+            serve(io, stream, &redirect_target_hits) catch {};
         }
     }
 }
@@ -41,6 +41,7 @@ fn serve(io: std.Io, stream: std.Io.net.Stream, redirect_target_hits: *usize) !v
     const path = path_buffer[0..request_path.len];
     @memcpy(path, request_path);
     var saw_x_test = false;
+    var saw_proxy_auth = false;
     var saw_x_other = false;
     const expected_header_sequence = [_][]const u8{
         "X-Test: inline-first",
@@ -55,6 +56,8 @@ fn serve(io: std.Io, stream: std.Io.net.Stream, redirect_target_hits: *usize) !v
         const line = std.mem.trimEnd(u8, raw_line, "\r");
         if (line.len == 0) break;
         saw_x_test = saw_x_test or std.ascii.eqlIgnoreCase(line, "X-Test: one");
+        // Basic dXNlcjpwYXNz == user:pass
+        saw_proxy_auth = saw_proxy_auth or std.ascii.eqlIgnoreCase(line, "Proxy-Authorization: Basic dXNlcjpwYXNz");
         saw_x_other = saw_x_other or std.ascii.eqlIgnoreCase(line, "X-Other: two");
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
         const name = line[0..colon];
@@ -105,6 +108,25 @@ fn serve(io: std.Io, stream: std.Io.net.Stream, redirect_target_hits: *usize) !v
     }
     if (std.mem.eql(u8, path, "/empty")) return respond(&writer.interface, "200 OK", "text/csv", "name\n");
     if (std.mem.eql(u8, path, "/large")) return respond(&writer.interface, "200 OK", "text/csv", "name\nabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz\n");
+    if (std.mem.eql(u8, path, "/gzip")) {
+        const body = [_]u8{ 31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 203, 75, 204, 77, 229, 114, 76, 73, 228, 2, 0, 140, 170, 68, 102, 9, 0, 0, 0 };
+        try writer.interface.print("HTTP/1.1 200 OK\r\nContent-Type: text/csv\r\nContent-Encoding: gzip\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{body.len});
+        try writer.interface.writeAll(&body);
+        return writer.interface.flush();
+    }
+    if (std.mem.eql(u8, path, "/hang")) {
+        // Longer than the client's 10s response-header timeout.
+        std.Io.sleep(io, .fromSeconds(12), .awake) catch {};
+        return respond(&writer.interface, "200 OK", "text/csv", "name\nAda\n");
+    }
+    // Forward-proxy form: absolute URI in the request line.
+    if (std.mem.startsWith(u8, path, "http://")) {
+        if (!saw_proxy_auth) {
+            try writer.interface.print("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{});
+            return writer.interface.flush();
+        }
+        return respond(&writer.interface, "200 OK", "text/csv", "name\nAda\n");
+    }
     return respond(&writer.interface, "404 Not Found", "text/plain", "missing\n");
 }
 
