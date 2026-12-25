@@ -35,7 +35,8 @@ jobs:
           key: zig-cache-${{ matrix.os }}-${{ hashFiles('build.zig', 'build.zig.zon') }}
           restore-keys: zig-cache-${{ matrix.os }}-
 
-      - name: Download SQLite amalgamation
+      - &download-sqlite
+        name: Download SQLite amalgamation
         shell: bash
         run: |
           mkdir -p lib
@@ -52,7 +53,8 @@ jobs:
           print('SQLite amalgamation ready')
           "
 
-      - name: Download libyaml amalgamation
+      - &download-libyaml
+        name: Download libyaml amalgamation
         shell: bash
         run: |
           mkdir -p lib/yaml
@@ -162,3 +164,39 @@ jobs:
             exit 1
           }
           Write-Host "PASS"
+
+  cross-compile:
+    name: Cross-compile (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-linux-musl
+          - aarch64-linux-musl
+          - arm-linux-musleabihf
+          - riscv64-linux-musl
+          - x86-linux-musl
+          - x86_64-macos
+          - aarch64-macos
+          - x86_64-windows-gnu
+          - aarch64-windows-gnu
+          - x86-windows-gnu
+          - x86_64-freebsd
+          - aarch64-freebsd
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          cache-key: ${{ matrix.target }}
+      - *download-sqlite
+      - *download-libyaml
+      - name: Build release binary
+        run: zig build -Dbundle-sqlite=true -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe
