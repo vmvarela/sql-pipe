@@ -185,7 +185,7 @@ If input loading fails, an existing output file is not truncated and imports int
 
 ### URL input
 
-Each `--url` creates a table named by its position, starting with `url0`. Use `NAME=URL` to choose a name. The format override `-I` and repeated `--http-header` options apply to the preceding URL. The default response limit is 100 MiB per URL. Each HTTP source has a 30-second whole-request timeout, including redirects. The conventional proxy environment variables are honored (`http_proxy`/`HTTP_PROXY`, `https_proxy`/`HTTPS_PROXY`, `all_proxy`/`ALL_PROXY`, with `no_proxy`/`NO_PROXY` bypass rules); HTTPS is tunneled with `CONNECT`, so TLS stays end-to-end with the origin.
+Each `--url` creates a table named by its position, starting with `url0`. Use `NAME=URL` to choose a name. The format override `-I` and repeated `--http-header` options apply to the preceding URL. The default response limit is 100 MiB per URL. Each HTTP source has a 30-second whole-request timeout, including redirects. The conventional proxy environment variables are honored (`http_proxy`/`HTTP_PROXY`, `https_proxy`/`HTTPS_PROXY`, `all_proxy`/`ALL_PROXY`, with `no_proxy`/`NO_PROXY` bypass rules) for `http://` and `https://` proxies only; SOCKS proxies are rejected. HTTPS is tunneled with `CONNECT`, so TLS stays end-to-end with the origin. Redirects are followed only without custom headers, never downgrade `https://` to `http://`, and never hop from a public origin into loopback, private, or link-local address space. `Accept-Encoding` is negotiated by the client (gzip/deflate decompression is transparent), and framing headers such as `Content-Length` cannot be set with `--http-header`.
 
 ```sh
 $ sql-pipe --url 'https://example.com/orders.csv?page=2' 'SELECT * FROM url0'
