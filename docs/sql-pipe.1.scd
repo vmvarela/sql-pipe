@@ -176,6 +176,8 @@ OPTIONS
 	*--xml-row* <name>
 		Row element name used when reading or writing XML (default: *row*).
 		Each result row is emitted as *<name><col>value</col>...</name>*.
+		XML input must be well-formed UTF-8 XML; undefined entities and DTDs
+		(DOCTYPE) are rejected. Nested XML and CDATA are preserved as raw markup.
 
 	*--validate* [DEPRECATED]
 		Use *--inspect validate* instead. Parse the entire input without

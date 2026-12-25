@@ -5,6 +5,10 @@
     .minimum_zig_version = "0.17.1",
     .paths = .{"."},
     .dependencies = .{
+        .zig_xml = .{
+            .url = "https://github.com/ianprime0509/zig-xml/archive/4beab29d68ab308af4bd12a4fc4187c24fdad0d6.tar.gz",
+            .hash = "xml-0.2.2-ZTbP35N4AgAN3HBgWmBp_LAQ0MIPKW17GAGMwx4DHGYK",
+        },
         .zig_parquet = .{
             .url = "https://github.com/akeating/zig-parquet/releases/download/v0.3.0/zig-parquet-v0.3.0.tar.gz",
             .hash = "parquet-0.3.0-6cd4pMwBLwD-ObDtKbPq-XOAb8Wrls73qiF0AkpIitJt",
