@@ -311,7 +311,7 @@ const XmlParser = struct {
                 }
                 depth -= 1;
             },
-            .comment, .cdata => mixed = true,
+            .comment, .pi, .cdata => mixed = true,
             .eof => self.failAt(self.offset(), "unexpected end of element", .{}),
             else => {},
         };
@@ -739,6 +739,27 @@ test "XmlParser: nested markup preserved" {
     try std.testing.expectEqualStrings("col", cols.?[0].name);
     // Mixed/nested content is returned as raw XML substring
     try std.testing.expectEqualStrings("<a><b>text</b></a>", cols.?[0].value.?);
+}
+
+test "XmlParser: processing instruction preserved as raw markup" {
+    const allocator = std.testing.allocator;
+    var err_buf: [256]u8 = undefined;
+    var err_writer: std.Io.Writer = .fixed(&err_buf);
+
+    const input = "<r><row><c><?p a&amp;b?></c></row></r>";
+    var p = XmlParser.init(std.testing.allocator, input, &err_writer);
+    defer p.deinit();
+    p.openContainer(null);
+
+    const cols = try p.nextRow(null);
+    try std.testing.expect(cols != null);
+    defer {
+        for (cols.?) |col| if (col.value) |v| allocator.free(v);
+        allocator.free(cols.?);
+    }
+    try std.testing.expectEqual(@as(usize, 1), cols.?.len);
+    // A PI is markup, not text: its bytes must not be entity-decoded.
+    try std.testing.expectEqualStrings("<?p a&amp;b?>", cols.?[0].value.?);
 }
 
 test "XmlParser.nextRow: row_tag_filter skips non-matching elements" {
