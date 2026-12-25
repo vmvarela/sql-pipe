@@ -195,8 +195,36 @@ jobs:
         uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
-          cache-key: ${{ matrix.target }}
+          cache-key: checked-${{ matrix.target }}
+          use-cache: ${{ matrix.target != 'arm-linux-musleabihf' }}
       - *download-sqlite
       - *download-libyaml
       - name: Build release binary
-        run: zig build -Dbundle-sqlite=true -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -o pipefail
+          zig build -Dbundle-sqlite=true -Dtarget="$TARGET" -Doptimize=ReleaseSafe 2>&1 | tee build.log
+          binary=zig-out/bin/sql-pipe
+          if [[ "$TARGET" == *-windows-* ]]; then binary+=.exe; fi
+          test -s "$binary"
+          file "$binary"
+          if grep -Eq '(^|[[:space:]])error:|may lead to undefined behaviour' build.log; then
+            echo "Compiler reported an error or undefined-behavior warning"
+            exit 1
+          fi
+
+      - name: ARMv7 HTTP smoke test
+        if: ${{ !cancelled() && matrix.target == 'arm-linux-musleabihf' }}
+        shell: bash
+        run: |
+          test -s zig-out/bin/sql-pipe
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory tests/fixtures &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --noproxy '*' --retry 5 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8765/customers.csv >/dev/null
+          result=$(NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 qemu-arm zig-out/bin/sql-pipe --no-stdin --url customers=http://127.0.0.1:8765/customers.csv "SELECT COUNT(*) FROM customers")
+          test "$result" = 3
