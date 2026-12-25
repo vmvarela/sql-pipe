@@ -32,7 +32,7 @@ categories:
     labels:
       - "dependencies"
 
-change-template: "- $TITLE (#$NUMBER) @$AUTHOR"
+change-template: "- $PR_TITLE (#$PR_NUMBER) @$PR_AUTHOR"
 change-title-escapes: '\<*_&'
 
 version-resolver:
