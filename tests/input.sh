@@ -240,6 +240,31 @@ grep -q "failed to fetch URL: $base/missing (HTTP 404)" "$err_file"
 [ "$("$bin" --url "$base/empty" 'SELECT count(*) FROM url0')" = 0 ]
 ! "$bin" --url "$base/large" --max-body-size 8 'SELECT 1' >/dev/null 2>"$err_file"
 grep -q 'failed to fetch URL' "$err_file"
+# Manual Accept-Encoding must not break transparent decompression.
+[ "$(env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY "$bin" --url "$base/gzip" --http-header 'Accept-Encoding: gzip' 'SELECT name FROM url0')" = Ada ]
+# A malformed proxy for the other scheme must not break this fetch.
+[ "$(env -u http_proxy -u HTTP_PROXY -u all_proxy -u ALL_PROXY https_proxy='://bad' HTTPS_PROXY='://bad' "$bin" --url "$base/csv" 'SELECT name FROM url0')" = Ada ]
+# NO_PROXY bypasses an unreachable proxy; without it the fetch fails.
+port="${base##*:}"
+[ "$(env -u https_proxy -u HTTPS_PROXY -u all_proxy -u ALL_PROXY http_proxy="http://127.0.0.1:1" no_proxy="127.0.0.1" "$bin" --url "$base/csv" 'SELECT name FROM url0')" = Ada ]
+! env -u https_proxy -u HTTPS_PROXY -u all_proxy -u ALL_PROXY -u no_proxy -u NO_PROXY http_proxy="http://127.0.0.1:1" "$bin" --url "$base/csv" 'SELECT 1' >/dev/null 2>"$err_file"
+grep -q 'failed to fetch URL' "$err_file"
+# Forward proxy with basic auth; without credentials the proxy answers 407.
+[ "$(env -u https_proxy -u HTTPS_PROXY -u all_proxy -u ALL_PROXY -u no_proxy -u NO_PROXY http_proxy="http://user:pass@127.0.0.1:$port" "$bin" --url "http://example.invalid/csv" 'SELECT name FROM url0')" = Ada ]
+! env -u https_proxy -u HTTPS_PROXY -u all_proxy -u ALL_PROXY -u no_proxy -u NO_PROXY http_proxy="http://127.0.0.1:$port" "$bin" --url "http://example.invalid/csv" 'SELECT 1' >/dev/null 2>"$err_file"
+grep -q 'proxy error' "$err_file"
+# SOCKS proxies are out of scope and rejected, not silently used.
+! env -u http_proxy -u HTTP_PROXY -u https_proxy -u HTTPS_PROXY -u no_proxy -u NO_PROXY all_proxy="socks5h://127.0.0.1:$port" "$bin" --url "$base/csv" 'SELECT 1' >/dev/null 2>"$err_file"
+grep -q 'proxy error' "$err_file"
+# TLS against a plain-HTTP server fails instead of downgrading.
+! env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY "$bin" --url "https://127.0.0.1:$port/csv" 'SELECT 1' >/dev/null 2>"$err_file"
+grep -q 'failed to fetch URL' "$err_file"
+# Framing headers are managed by the client and rejected clearly.
+! "$bin" --url "$base/csv" --http-header 'Content-Length: 0' 'SELECT 1' >/dev/null 2>"$err_file"
+grep -q 'invalid --http-header value' "$err_file"
+# A server that never sends headers hits the response-header timeout.
+! env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY "$bin" --url "$base/hang" 'SELECT 1' >/dev/null 2>"$err_file"
+grep -q 'timed out' "$err_file"
 join_query='SELECT url0.name, customers.name FROM url0 JOIN customers ON url0.id = customers.id'
 printf 'id,name\n99,Wrong\n' | "$bin" --url "$base/csv" tests/fixtures/customers.csv "$join_query" | diff - <(printf 'Ada,Alice\n')
 SQL_PIPE_CASE_TEST_HTTP_INPUT

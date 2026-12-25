@@ -74,6 +74,13 @@ pub fn build(b: *std.Build) void {
     });
     exe.root_module.addImport("zig_parquet", zig_parquet.module("parquet"));
 
+    // HTTP client: kite (async, on zio) replaces the hand-rolled HTTP/TLS stack.
+    // Keep zio options to {target, optimize} so it deduplicates with kite's own.
+    const zio_dep = b.dependency("zio", .{ .target = target, .optimize = optimize });
+    const kite_dep = b.dependency("kite", .{ .target = target, .optimize = optimize });
+    exe.root_module.addImport("zio", zio_dep.module("zio"));
+    exe.root_module.addImport("kite", kite_dep.module("kite"));
+
     if (bundle_sqlite) {
         exe.root_module.addIncludePath(b.path("lib"));
         exe.root_module.addCSourceFile(.{

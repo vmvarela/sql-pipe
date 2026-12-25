@@ -2,7 +2,8 @@
 
 const std = @import("std");
 const format = @import("format.zig");
-const tls_client = @import("tls_client.zig");
+const kite = @import("kite");
+const zio = @import("zio");
 
 const InputFormat = format.InputFormat;
 
@@ -20,7 +21,7 @@ pub fn fetchUrl(
     headers: []const []const u8,
     max_body_size: usize,
     status_code: *?u16,
-) error{ HttpHeaderFileFailed, InvalidUrl, InvalidHttpHeader, UrlFetchFailed }!FetchResult {
+) error{ HttpHeaderFileFailed, InvalidUrl, InvalidHttpHeader, UrlFetchFailed, UrlFetchTimeout, UrlFetchProxyFailed, UrlFetchTlsFailed, UrlFetchRedirectBlocked }!FetchResult {
     const uri = std.Uri.parse(url) catch return error.InvalidUrl;
     if ((!std.ascii.eqlIgnoreCase(uri.scheme, "http") and !std.ascii.eqlIgnoreCase(uri.scheme, "https")) or uri.host == null)
         return error.InvalidUrl;
@@ -50,8 +51,19 @@ pub fn fetchUrl(
         }
     }
 
+    // A caller-supplied Accept-Encoding suppresses kite's transparent
+    // decompression and would hand the parser a compressed body, so drop it
+    // and let kite negotiate gzip/deflate itself.
+    var kept: usize = 0;
+    for (request_headers.items) |header| {
+        if (std.ascii.eqlIgnoreCase(header.name, "Accept-Encoding")) continue;
+        request_headers.items[kept] = header;
+        kept += 1;
+    }
+    request_headers.shrinkRetainingCapacity(kept);
+
     const remaining_redirects: usize = if (request_headers.items.len == 0) 5 else 0;
-    return fetchWithBudget(allocator, io, url, request_headers.items, max_body_size, status_code, remaining_redirects);
+    return fetchWithKite(allocator, url, request_headers.items, max_body_size, status_code, remaining_redirects);
 }
 
 fn readHttpHeaderFile(
@@ -115,360 +127,188 @@ fn appendRequestHeader(
     const name = std.mem.trim(u8, header[0..colon], " \t");
     const value = std.mem.trim(u8, header[colon + 1 ..], " \t");
     if (!isSafeHeaderName(name) or hasNewline(value)) return error.InvalidHttpHeader;
+    // Framing headers are managed by the HTTP client; forwarding caller
+    // values would risk request smuggling.
+    if (std.ascii.eqlIgnoreCase(name, "Content-Length") or
+        std.ascii.eqlIgnoreCase(name, "Transfer-Encoding")) return error.InvalidHttpHeader;
     try request_headers.append(allocator, .{ .name = name, .value = value });
 }
 
-fn fetchWithBudget(
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    url: []const u8,
-    headers: []const std.http.Header,
-    max_body_size: usize,
-    status_code: *?u16,
-    remaining_redirects: usize,
-) error{ InvalidUrl, InvalidHttpHeader, UrlFetchFailed }!FetchResult {
-    const uri = std.Uri.parse(url) catch return error.InvalidUrl;
-    if ((!std.ascii.eqlIgnoreCase(uri.scheme, "http") and !std.ascii.eqlIgnoreCase(uri.scheme, "https")) or uri.host == null)
-        return error.InvalidUrl;
+/// Whole-request deadline for a single HTTP source, including redirects.
+/// Matches the 30s default asked for in #193; a `--timeout` flag is left
+/// for that issue so this change stays a transport swap.
+const total_timeout_seconds = 30;
 
-    // std.http.Client cannot negotiate ECDHE-ECDSA suites (Zig 0.17 std.crypto.tls),
-    // so https uses the vendored patched TLS client in tls_client.zig.
-    if (std.ascii.eqlIgnoreCase(uri.scheme, "https"))
-        return fetchHttps(allocator, io, url, headers, max_body_size, status_code, remaining_redirects);
-    return fetchHttp(allocator, io, url, headers, max_body_size, status_code, remaining_redirects);
+fn envValue(name: [:0]const u8) ?[]const u8 {
+    const value = std.c.getenv(name) orelse return null;
+    return std.mem.span(value);
 }
 
-fn fetchHttp(
+/// Proxy configured for one URL scheme, following curl precedence
+/// (lowercase scheme variable, uppercase, then all_proxy/ALL_PROXY).
+/// Only the variable matching the URL scheme is read, so a malformed
+/// https_proxy cannot break plain http fetches and vice versa.
+/// An empty value disables the proxy, as in curl.
+fn proxyForScheme(scheme: []const u8) ?[]const u8 {
+    const names: [4][:0]const u8 = if (std.ascii.eqlIgnoreCase(scheme, "https"))
+        .{ "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY" }
+    else
+        .{ "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY" };
+    for (names) |name| {
+        if (envValue(name)) |value| {
+            if (value.len == 0) return null;
+            return value;
+        }
+    }
+    return null;
+}
+
+/// Only http/https proxies are in scope (#303); kite would also accept
+/// SOCKS5 via the environment, which changes where DNS resolves, so
+/// other schemes are rejected instead of silently enabled.
+fn proxySchemeAllowed(value: []const u8) bool {
+    const sep = std.mem.indexOf(u8, value, "://") orelse return true; // bare host:port
+    const scheme = value[0..sep];
+    return std.ascii.eqlIgnoreCase(scheme, "http") or std.ascii.eqlIgnoreCase(scheme, "https");
+}
+
+fn hostOf(url: []const u8, buf: *[256]u8) ?[]const u8 {
+    const uri = std.Uri.parse(url) catch return null;
+    const component = uri.host orelse return null;
+    const raw = component.toRaw(buf) catch return null;
+    if (raw.len >= 2 and raw[0] == '[' and raw[raw.len - 1] == ']') return raw[1 .. raw.len - 1];
+    return raw;
+}
+
+/// Loopback, private, link-local (incl. cloud metadata 169.254.169.254),
+/// CGNAT and unspecified addresses, plus localhost names.
+fn isPrivateHost(host: []const u8) bool {
+    if (std.ascii.eqlIgnoreCase(host, "localhost") or
+        std.ascii.endsWithIgnoreCase(host, ".localhost")) return true;
+    if (std.Io.net.IpAddress.parseIp4(host, 0)) |addr| {
+        const o = addr.ip4.bytes;
+        return o[0] == 0 or o[0] == 10 or o[0] == 127 or
+            (o[0] == 172 and o[1] >= 16 and o[1] <= 31) or
+            (o[0] == 192 and o[1] == 168) or
+            (o[0] == 169 and o[1] == 254) or
+            (o[0] == 100 and o[1] >= 64 and o[1] <= 127) or
+            (o[0] == 192 and o[1] == 0 and o[2] == 0);
+    } else |_| {}
+    if (std.Io.net.IpAddress.parseIp6(host, 0)) |addr| {
+        const b = addr.ip6.bytes;
+        var head_all_zero = true;
+        for (b[0..15]) |byte| head_all_zero = head_all_zero and byte == 0;
+        const loopback = head_all_zero and b[15] == 1;
+        const unspecified = head_all_zero and b[15] == 0;
+        const link_local = b[0] == 0xfe and (b[1] & 0xc0) == 0x80;
+        const unique_local = (b[0] & 0xfe) == 0xfc;
+        // IPv4-mapped ::ffff:a.b.c.d inherits the IPv4 classification.
+        var mapped = b[10] == 0xff and b[11] == 0xff;
+        for (b[0..10]) |byte| mapped = mapped and byte == 0;
+        if (mapped) {
+            var v4_buf: [16]u8 = undefined;
+            const v4 = std.fmt.bufPrint(&v4_buf, "{d}.{d}.{d}.{d}", .{ b[12], b[13], b[14], b[15] }) catch return true;
+            return isPrivateHost(v4);
+        }
+        return loopback or unspecified or link_local or unique_local;
+    } else |_| {}
+    return false;
+}
+
+/// Redirect policy: never downgrade https to http, and never let a public
+/// origin redirect into loopback/private/metadata space. A URL the user
+/// wrote explicitly is not filtered, and redirects within private space
+/// (local development) keep working.
+fn checkRedirect(_: ?*anyopaque, info: kite.Client.RedirectInfo) anyerror!kite.Client.RedirectDecision {
+    const from = std.Uri.parse(info.from_url) catch return error.RedirectBlocked;
+    const to = std.Uri.parse(info.to_url) catch return error.RedirectBlocked;
+    if (std.ascii.eqlIgnoreCase(from.scheme, "https") and
+        std.ascii.eqlIgnoreCase(to.scheme, "http")) return error.RedirectBlocked;
+    var from_buf: [256]u8 = undefined;
+    var to_buf: [256]u8 = undefined;
+    const from_host = hostOf(info.from_url, &from_buf) orelse return error.RedirectBlocked;
+    const to_host = hostOf(info.to_url, &to_buf) orelse return error.RedirectBlocked;
+    if (isPrivateHost(to_host) and !isPrivateHost(from_host)) return error.RedirectBlocked;
+    return .follow;
+}
+
+fn fetchWithKite(
     allocator: std.mem.Allocator,
-    io: std.Io,
     url: []const u8,
     headers: []const std.http.Header,
     max_body_size: usize,
     status_code: *?u16,
     remaining_redirects: usize,
-) error{ InvalidUrl, InvalidHttpHeader, UrlFetchFailed }!FetchResult {
+) error{ InvalidUrl, InvalidHttpHeader, UrlFetchFailed, UrlFetchTimeout, UrlFetchProxyFailed, UrlFetchTlsFailed, UrlFetchRedirectBlocked }!FetchResult {
     const uri = std.Uri.parse(url) catch return error.InvalidUrl;
+    const rt = zio.Runtime.init(allocator, .{}) catch return error.UrlFetchFailed;
+    defer rt.deinit();
 
-    var client: std.http.Client = .{ .allocator = allocator, .io = io };
+    var client = kite.Client.init(allocator, rt.io(), .{
+        // GitHub's API rejects requests without a User-Agent (HTTP 403).
+        .user_agent = "sql-pipe/" ++ @import("build_options").version,
+        .default_timeout = .fromSeconds(total_timeout_seconds),
+        .check_redirect = .{ .check = checkRedirect },
+    });
     defer client.deinit();
 
-    var redirect_buffer: [8 * 1024]u8 = undefined;
-    // Redirects are handled manually so the hop budget is shared across schemes.
-    // Pinned Zig does not emit privileged_headers; never forward redirects with custom headers.
-    var request = client.request(.GET, uri, .{
-        .redirect_behavior = .unhandled,
-        .extra_headers = headers,
-        .keep_alive = false,
-    }) catch return error.UrlFetchFailed;
-    defer request.deinit();
-
-    request.sendBodiless() catch return error.UrlFetchFailed;
-    var response = request.receiveHead(&redirect_buffer) catch return error.UrlFetchFailed;
-    const status_class = response.head.status.class();
-    if (status_class == .redirect and remaining_redirects > 0) {
-        const location = response.head.location orelse {
-            status_code.* = @backingInt(response.head.status);
-            return error.UrlFetchFailed;
-        };
-        var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
-        const host_bytes = (uri.host orelse return error.InvalidUrl).toRaw(&host_buf) catch return error.UrlFetchFailed;
-        const next = resolveLocation(allocator, uri, host_bytes, location) orelse {
-            status_code.* = @backingInt(response.head.status);
-            return error.UrlFetchFailed;
-        };
-        defer allocator.free(next);
-        return fetchWithBudget(allocator, io, next, headers, max_body_size, status_code, remaining_redirects - 1);
-    }
-    if (status_class != .success) {
-        status_code.* = @backingInt(response.head.status);
-        return error.UrlFetchFailed;
-    }
-
-    const detected_format = detectFormatFromContentType(response.head.content_type) orelse
-        detectFormatFromUrl(url) orelse .csv;
-
-    var transfer_buffer: [8 * 1024]u8 = undefined;
-    var decompress: std.http.Decompress = undefined;
-    var decompress_buffer: [std.compress.flate.max_window_len]u8 = undefined;
-    const body_reader = response.readerDecompressing(&transfer_buffer, &decompress, &decompress_buffer);
-    const body = body_reader.allocRemaining(allocator, .limited(max_body_size)) catch return error.UrlFetchFailed;
-
-    return .{ .body = body, .format = detected_format };
-}
-
-const Head = struct {
-    status: u16,
-    body_start: usize,
-    content_type: ?[]const u8 = null,
-    content_length: ?usize = null,
-    location: ?[]const u8 = null,
-    content_encoding: []const u8 = "",
-    chunked: bool = false,
-};
-
-fn parseHead(raw: []const u8) ?Head {
-    const sep_end, const body_start = blk: {
-        if (std.mem.indexOf(u8, raw, "\r\n\r\n")) |i| break :blk .{ i + 4, i + 4 };
-        if (std.mem.indexOf(u8, raw, "\n\n")) |i| break :blk .{ i + 2, i + 2 };
-        return null;
-    };
-    const head = raw[0..sep_end];
-    const first_nl = std.mem.indexOfScalar(u8, head, '\n') orelse return null;
-    const status_line = std.mem.trimEnd(u8, head[0..first_nl], "\r");
-    const sp = std.mem.indexOfScalar(u8, status_line, ' ') orelse return null;
-    const status = std.fmt.parseInt(u16, status_line[sp + 1 .. @min(status_line.len, sp + 4)], 10) catch return null;
-    var result: Head = .{ .status = status, .body_start = body_start };
-    var lines = std.mem.splitScalar(u8, head[first_nl + 1 ..], '\n');
-    while (lines.next()) |line_raw| {
-        const line = std.mem.trimEnd(u8, line_raw, "\r");
-        if (line.len == 0) continue;
-        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
-        const name = std.mem.trim(u8, line[0..colon], " \t");
-        const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
-        if (std.ascii.eqlIgnoreCase(name, "content-type")) result.content_type = value;
-        if (std.ascii.eqlIgnoreCase(name, "content-length")) result.content_length = std.fmt.parseInt(usize, value, 10) catch null;
-        if (std.ascii.eqlIgnoreCase(name, "location")) result.location = value;
-        if (std.ascii.eqlIgnoreCase(name, "content-encoding")) result.content_encoding = value;
-        if (std.ascii.eqlIgnoreCase(name, "transfer-encoding") and std.mem.indexOf(u8, value, "chunked") != null) result.chunked = true;
-    }
-    return result;
-}
-
-fn decodeChunked(allocator: std.mem.Allocator, bytes: []const u8, max_body_size: usize) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    var idx: usize = 0;
-    while (true) {
-        const line_end = std.mem.indexOfScalar(u8, bytes[idx..], '\n') orelse return error.UrlFetchFailed;
-        const line = std.mem.trim(u8, bytes[idx .. idx + line_end], " \t\r");
-        const size_str = line[0 .. std.mem.indexOfScalar(u8, line, ';') orelse line.len];
-        const size = std.fmt.parseInt(usize, size_str, 16) catch return error.UrlFetchFailed;
-        idx += line_end + 1;
-        if (size == 0) break;
-        if (size > max_body_size or out.items.len + size > max_body_size or idx + size > bytes.len) return error.UrlFetchFailed;
-        out.appendSlice(allocator, bytes[idx .. idx + size]) catch return error.UrlFetchFailed;
-        idx += size;
-        if (bytes.len - idx < 2 or !std.mem.eql(u8, bytes[idx .. idx + 2], "\r\n")) {
-            if (idx + 1 >= bytes.len or bytes[idx] != '\n') return error.UrlFetchFailed;
-            idx += 1;
-        } else idx += 2;
-    }
-    return out.toOwnedSlice(allocator) catch return error.UrlFetchFailed;
-}
-
-fn fetchHttps(
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    url: []const u8,
-    headers: []const std.http.Header,
-    max_body_size: usize,
-    status_code: *?u16,
-    remaining_redirects: usize,
-) error{ InvalidUrl, InvalidHttpHeader, UrlFetchFailed }!FetchResult {
-    const uri = std.Uri.parse(url) catch return error.InvalidUrl;
-    const host_component = uri.host orelse return error.InvalidUrl;
-    var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
-    const host_bytes = host_component.toRaw(&host_buf) catch return error.UrlFetchFailed;
-    const port = uri.port orelse 443;
-
-    var hostname = std.Io.net.HostName{ .bytes = host_bytes };
-    _ = &hostname;
-    const stream = hostname.connect(io, port, .{ .mode = .stream }) catch return error.UrlFetchFailed;
-    defer stream.close(io);
-
-    var aw: std.Io.Writer.Allocating = .init(allocator);
-    const rw = &aw.writer;
-    rw.writeAll("GET ") catch return error.UrlFetchFailed;
-    if (uri.path.isEmpty()) {
-        rw.writeAll("/") catch return error.UrlFetchFailed;
-    } else {
-        rw.writeAll(switch (uri.path) {
-            .raw => |r| r,
-            .percent_encoded => |p| p,
-        }) catch return error.UrlFetchFailed;
-    }
-    if (uri.query) |query| {
-        rw.writeAll("?") catch return error.UrlFetchFailed;
-        rw.writeAll(switch (query) {
-            .raw => |r| r,
-            .percent_encoded => |p| p,
-        }) catch return error.UrlFetchFailed;
-    }
-    rw.writeAll(" HTTP/1.1\r\nHost: ") catch return error.UrlFetchFailed;
-    rw.writeAll(host_bytes) catch return error.UrlFetchFailed;
-    if (uri.port) |p| rw.print(":{d}", .{p}) catch return error.UrlFetchFailed;
-    rw.writeAll("\r\nAccept-Encoding: gzip, deflate\r\nConnection: close\r\n") catch return error.UrlFetchFailed;
-    for (headers) |header| {
-        rw.print("{s}: {s}\r\n", .{ header.name, header.value }) catch return error.UrlFetchFailed;
-    }
-    rw.writeAll("\r\n") catch return error.UrlFetchFailed;
-
-    var stream_read_buf: [std.crypto.tls.max_ciphertext_record_len + 4096]u8 = undefined;
-    var stream_write_buf: [std.crypto.tls.max_ciphertext_record_len + 4096]u8 = undefined;
-    var stream_reader = stream.reader(io, &stream_read_buf);
-    var stream_writer = stream.writer(io, &stream_write_buf);
-    var tls_read_buf: [std.crypto.tls.max_ciphertext_record_len + 4096]u8 = undefined;
-    var tls_write_buf: [std.crypto.tls.max_ciphertext_record_len + 4096]u8 = undefined;
-    var entropy: [tls_client.Options.entropy_len]u8 = undefined;
-    io.random(&entropy);
-    const now = std.Io.Timestamp.now(io, .real);
-    var bundle: std.crypto.Certificate.Bundle = .empty;
-    defer bundle.deinit(allocator);
-    var bundle_lock: std.Io.RwLock = .init;
-    bundle.rescan(allocator, io, now) catch return error.UrlFetchFailed;
-    var tls = tls_client.init(&stream_reader.interface, &stream_writer.interface, .{
-        .host = .{ .explicit = host_bytes },
-        .ca = .{ .bundle = .{ .gpa = allocator, .io = io, .lock = &bundle_lock, .bundle = &bundle } },
-        .read_buffer = &tls_read_buf,
-        .write_buffer = &tls_write_buf,
-        .entropy = &entropy,
-        .realtime_now = now,
-        .allow_truncation_attacks = true,
-    }) catch return error.UrlFetchFailed;
-
-    const request_slice = aw.toOwnedSlice() catch return error.UrlFetchFailed;
-    defer allocator.free(request_slice);
-    tls.writer.writeAll(request_slice) catch return error.UrlFetchFailed;
-    tls.writer.flush() catch return error.UrlFetchFailed;
-    stream_writer.interface.flush() catch return error.UrlFetchFailed;
-    const raw = tls.reader.allocRemaining(allocator, .limited(max_body_size + (16 << 20))) catch return error.UrlFetchFailed;
-    defer allocator.free(raw);
-    tls.end() catch {};
-
-    const head = parseHead(raw) orelse return error.UrlFetchFailed;
-    const status_class = @as(std.http.Status, @fromBackingInt(@intCast(head.status))).class();
-    if (status_class == .redirect and remaining_redirects > 0) {
-        const location = head.location orelse {
-            status_code.* = head.status;
-            return error.UrlFetchFailed;
-        };
-        const next = resolveLocation(allocator, uri, host_bytes, location) orelse {
-            status_code.* = head.status;
-            return error.UrlFetchFailed;
-        };
-        defer allocator.free(next);
-        return fetchWithBudget(allocator, io, next, headers, max_body_size, status_code, remaining_redirects - 1);
-    }
-    if (status_class != .success) {
-        status_code.* = head.status;
-        return error.UrlFetchFailed;
-    }
-
-    const detected_format = detectFormatFromContentType(head.content_type) orelse
-        detectFormatFromUrl(url) orelse .csv;
-    const raw_body = raw[head.body_start..];
-    const encoded = if (head.chunked)
-        try decodeChunked(allocator, raw_body, max_body_size)
-    else blk: {
-        const body_bytes = if (head.content_length) |cl| blk2: {
-            if (raw_body.len < cl) return error.UrlFetchFailed;
-            break :blk2 raw_body[0..cl];
-        } else raw_body;
-        if (body_bytes.len > max_body_size) return error.UrlFetchFailed;
-        break :blk allocator.dupe(u8, body_bytes) catch return error.UrlFetchFailed;
-    };
-    const body = blk: {
-        if (head.content_encoding.len == 0 or std.ascii.eqlIgnoreCase(head.content_encoding, "identity")) break :blk encoded;
-        const encoding: std.http.ContentEncoding = if (std.ascii.eqlIgnoreCase(head.content_encoding, "gzip"))
-            .gzip
-        else if (std.ascii.eqlIgnoreCase(head.content_encoding, "deflate"))
-            .deflate
+    // Honor the conventional proxy environment variables (#303) for this
+    // URL's scheme only. Values are never logged; an invalid value for the
+    // scheme in use fails the fetch instead of silently connecting direct.
+    if (proxyForScheme(uri.scheme)) |proxy| {
+        if (!proxySchemeAllowed(proxy)) return error.UrlFetchProxyFailed;
+        const set_result = if (std.ascii.eqlIgnoreCase(uri.scheme, "https"))
+            client.setHttpsProxy(proxy)
         else
-            return error.UrlFetchFailed;
-        var fixed = std.Io.Reader.fixed(encoded);
-        var decompress: std.http.Decompress = undefined;
-        var decompress_buffer: [std.compress.flate.max_window_len]u8 = undefined;
-        const decompressed_reader = std.http.Decompress.init(&decompress, &fixed, &decompress_buffer, encoding);
-        const out = decompressed_reader.allocRemaining(allocator, .limited(max_body_size)) catch return error.UrlFetchFailed;
-        allocator.free(encoded);
-        break :blk out;
+            client.setHttpProxy(proxy);
+        set_result catch return error.UrlFetchProxyFailed;
+    }
+    if (envValue("no_proxy") orelse envValue("NO_PROXY")) |no_proxy| {
+        if (no_proxy.len != 0) client.setNoProxy(no_proxy) catch return error.UrlFetchProxyFailed;
+    }
+
+    // Redirects are only followed without custom headers (see fetchUrl), so
+    // credentials from --http-header / header files are never forwarded to a
+    // redirect target. kite additionally strips Authorization/Cookie on
+    // cross-origin hops, but the stricter existing rule is preserved here.
+    var response = client.fetch(.{
+        .url = url,
+        .headers = headers,
+        .max_redirects = @intCast(remaining_redirects),
+        .max_body_bytes = .{ .limited = max_body_size },
+        .close_connection = true,
+    }) catch |err| return switch (err) {
+        error.Timeout, error.Canceled => error.UrlFetchTimeout,
+        error.ProxyAuthRequired, error.ProxyConnectFailed, error.InvalidProxyCredentials, error.UnsupportedProxyScheme => error.UrlFetchProxyFailed,
+        error.CertificateHostMismatch, error.CertificateIssuerNotFound, error.TlsConnectionTruncated => error.UrlFetchTlsFailed,
+        error.RedirectBlocked, error.UnixSocketRedirectBlocked, error.AddressBlocked => error.UrlFetchRedirectBlocked,
+        error.ManagedHeaderConflict, error.DuplicateHostHeader => error.InvalidHttpHeader,
+        else => blk: {
+            // TLS handshake/record failures surface as generic I/O errors
+            // from the tls stack; on an https URL with no better signal,
+            // still report the generic failure rather than guessing.
+            break :blk error.UrlFetchFailed;
+        },
     };
-    // Plain (identity) non-chunked body was duped above; chunked body is owned too.
+
+    const status = kite.statusCode(response.status);
+    if (status < 200 or status >= 300) {
+        response.deinit();
+        if (status == 407) return error.UrlFetchProxyFailed;
+        status_code.* = status;
+        return error.UrlFetchFailed;
+    }
+
+    // Format detection uses the final URL after redirects when the
+    // Content-Type does not decide it.
+    const detected_format = detectFormatFromContentType(response.headers.get("content-type")) orelse
+        detectFormatFromUrl(response.final_url) orelse
+        detectFormatFromUrl(url) orelse .csv;
+
+    const body = response.body;
+    response.body = &.{};
+    response.deinit();
     return .{ .body = body, .format = detected_format };
-}
-
-fn uriPathBytes(uri: std.Uri) []const u8 {
-    return switch (uri.path) {
-        .raw => |r| r,
-        .percent_encoded => |p| p,
-    };
-}
-
-fn writeOrigin(w: *std.Io.Writer, uri: std.Uri, host_bytes: []const u8) !void {
-    try w.print("{s}://{s}", .{ uri.scheme, host_bytes });
-    if (uri.port) |port| try w.print(":{d}", .{port});
-}
-
-fn removeDotSegments(allocator: std.mem.Allocator, path: []const u8) ?[]u8 {
-    const trailing_slash = path.len > 0 and (path[path.len - 1] == '/' or
-        std.mem.endsWith(u8, path, "/.") or std.mem.endsWith(u8, path, "/.."));
-    var segments: std.ArrayList([]const u8) = .empty;
-    defer segments.deinit(allocator);
-    var it = std.mem.splitScalar(u8, path, '/');
-    while (it.next()) |segment| {
-        if (segment.len == 0 or std.mem.eql(u8, segment, ".")) continue;
-        if (std.mem.eql(u8, segment, "..")) {
-            if (segments.items.len > 0) _ = segments.pop();
-            continue;
-        }
-        segments.append(allocator, segment) catch return null;
-    }
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    for (segments.items) |segment| {
-        out.append(allocator, '/') catch return null;
-        out.appendSlice(allocator, segment) catch return null;
-    }
-    if (out.items.len == 0 or trailing_slash) out.append(allocator, '/') catch return null;
-    return out.toOwnedSlice(allocator) catch return null;
-}
-
-fn resolveLocation(allocator: std.mem.Allocator, uri: std.Uri, host_bytes: []const u8, location: []const u8) ?[]u8 {
-    if (location.len == 0 or location[0] == '#') return null;
-    if (std.ascii.startsWithIgnoreCase(location, "http://") or std.ascii.startsWithIgnoreCase(location, "https://"))
-        return allocator.dupe(u8, location) catch return null;
-
-    var aw: std.Io.Writer.Allocating = .init(allocator);
-    const w = &aw.writer;
-
-    if (location.len >= 2 and location[0] == '/' and location[1] == '/') {
-        w.print("{s}:{s}", .{ uri.scheme, location }) catch return null;
-        return aw.toOwnedSlice() catch return null;
-    }
-    writeOrigin(w, uri, host_bytes) catch return null;
-
-    if (location[0] == '/') {
-        const query_idx = std.mem.indexOfScalar(u8, location, '?');
-        const path_part = if (query_idx) |i| location[0..i] else location;
-        const suffix = if (query_idx) |i| location[i..] else "";
-        const normalized = removeDotSegments(allocator, path_part) orelse return null;
-        defer allocator.free(normalized);
-        w.writeAll(normalized) catch return null;
-        w.writeAll(suffix) catch return null;
-        return aw.toOwnedSlice() catch return null;
-    }
-    if (location[0] == '?') {
-        const current_path = uriPathBytes(uri);
-        w.writeAll(if (current_path.len == 0) "/" else current_path) catch return null;
-        w.writeAll(location) catch return null;
-        return aw.toOwnedSlice() catch return null;
-    }
-
-    const query_idx = std.mem.indexOfScalar(u8, location, '?');
-    const rel_path = if (query_idx) |i| location[0..i] else location;
-    const suffix = if (query_idx) |i| location[i..] else "";
-    const current_path = uriPathBytes(uri);
-    const base_path = if (current_path.len == 0) "/" else current_path;
-    const last_slash = std.mem.lastIndexOfScalar(u8, base_path, '/') orelse 0;
-    var merged: std.ArrayList(u8) = .empty;
-    defer merged.deinit(allocator);
-    merged.appendSlice(allocator, base_path[0 .. last_slash + 1]) catch return null;
-    merged.appendSlice(allocator, rel_path) catch return null;
-    const normalized = removeDotSegments(allocator, merged.items) orelse return null;
-    defer allocator.free(normalized);
-    w.writeAll(normalized) catch return null;
-    w.writeAll(suffix) catch return null;
-    return aw.toOwnedSlice() catch return null;
 }
 
 fn isSafeHeaderName(name: []const u8) bool {
@@ -501,59 +341,6 @@ fn detectFormatFromContentType(content_type: ?[]const u8) ?InputFormat {
 fn detectFormatFromUrl(url: []const u8) ?InputFormat {
     const end = std.mem.indexOfAny(u8, url, "?#") orelse url.len;
     return InputFormat.fromExtension(url[0..end]);
-}
-
-fn expectResolved(current: []const u8, location: []const u8, expected: []const u8) !void {
-    const uri = try std.Uri.parse(current);
-    var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
-    const host_bytes = try uri.host.?.toRaw(&host_buf);
-    const resolved = resolveLocation(std.testing.allocator, uri, host_bytes, location);
-    defer if (resolved) |value| std.testing.allocator.free(value);
-    try std.testing.expect(resolved != null);
-    try std.testing.expectEqualStrings(expected, resolved.?);
-}
-
-test "parseHead parses CRLF headers and body offset" {
-    const raw = "HTTP/1.1 200 OK\r\nContent-Type: text/csv; charset=utf-8\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\nLocation: /next\r\n\r\nhello";
-    const head = parseHead(raw) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u16, 200), head.status);
-    try std.testing.expectEqualStrings("text/csv; charset=utf-8", head.content_type.?);
-    try std.testing.expectEqual(@as(usize, 5), head.content_length.?);
-    try std.testing.expect(head.chunked);
-    try std.testing.expectEqualStrings("/next", head.location.?);
-    try std.testing.expectEqualStrings("hello", raw[head.body_start..]);
-}
-
-test "parseHead parses LF-only head" {
-    const raw = "HTTP/1.1 404 Not Found\nContent-Type: application/json\n\n{}";
-    const head = parseHead(raw) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u16, 404), head.status);
-    try std.testing.expectEqualStrings("application/json", head.content_type.?);
-    try std.testing.expectEqualStrings("{}", raw[head.body_start..]);
-}
-
-test "parseHead rejects missing separator" {
-    try std.testing.expect(parseHead("HTTP/1.1 200 OK\r\nContent-Length: 0") == null);
-}
-
-test "decodeChunked decodes multiple chunks" {
-    const body = try decodeChunked(std.testing.allocator, "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n", 100);
-    defer std.testing.allocator.free(body);
-    try std.testing.expectEqualStrings("hello world", body);
-}
-
-test "decodeChunked ignores chunk extensions" {
-    const body = try decodeChunked(std.testing.allocator, "a;ext=1\r\n0123456789\r\n0\r\n\r\n", 100);
-    defer std.testing.allocator.free(body);
-    try std.testing.expectEqualStrings("0123456789", body);
-}
-
-test "decodeChunked rejects invalid size" {
-    try std.testing.expectError(error.UrlFetchFailed, decodeChunked(std.testing.allocator, "zz\r\nabc\r\n0\r\n\r\n", 100));
-}
-
-test "decodeChunked rejects truncated body" {
-    try std.testing.expectError(error.UrlFetchFailed, decodeChunked(std.testing.allocator, "5\r\nhel", 100));
 }
 
 test "HTTP header files preserve order and accept LF, CRLF, empty values, and no final newline" {
@@ -607,33 +394,33 @@ test "HTTP header files enforce the per-file 64 KiB limit" {
     );
 }
 
-test "resolveLocation handles absolute URLs" {
-    try expectResolved("https://example.com/a/b", "https://other.example/x", "https://other.example/x");
-    try expectResolved("https://example.com/a/b", "http://other.example/x", "http://other.example/x");
+test "redirect policy blocks https downgrade and public-to-private hops" {
+    const info = struct {
+        fn make(from: []const u8, to: []const u8) kite.Client.RedirectInfo {
+            return .{ .status = .found, .from_url = from, .to_url = to, .to_origin = undefined, .hops = 1 };
+        }
+    }.make;
+    try std.testing.expectError(error.RedirectBlocked, checkRedirect(null, info("https://example.com/a", "http://example.com/b")));
+    try std.testing.expectEqual(.follow, try checkRedirect(null, info("http://example.com/a", "https://example.com/b")));
+    try std.testing.expectEqual(.follow, try checkRedirect(null, info("https://example.com/a", "https://cdn.example.com/b")));
+    try std.testing.expectError(error.RedirectBlocked, checkRedirect(null, info("https://example.com/a", "http://169.254.169.254/latest/meta-data/")));
+    try std.testing.expectError(error.RedirectBlocked, checkRedirect(null, info("http://example.com/a", "http://127.0.0.1:8080/admin")));
+    try std.testing.expectError(error.RedirectBlocked, checkRedirect(null, info("http://example.com/a", "http://[::1]/admin")));
+    try std.testing.expectEqual(.follow, try checkRedirect(null, info("http://127.0.0.1:8080/a", "http://127.0.0.1:8080/b")));
+    try std.testing.expectEqual(.follow, try checkRedirect(null, info("http://localhost:8080/a", "http://127.0.0.1:8080/b")));
 }
 
-test "resolveLocation handles root-relative paths with and without port" {
-    try expectResolved("https://example.com:8443/a/b", "/c?x=1", "https://example.com:8443/c?x=1");
-    try expectResolved("https://example.com/a/b", "/c", "https://example.com/c");
+test "private host classification" {
+    for ([_][]const u8{ "127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "localhost", "foo.localhost", "::1", "fe80::1", "fd00::1", "::ffff:127.0.0.1" }) |host|
+        try std.testing.expect(isPrivateHost(host));
+    for ([_][]const u8{ "8.8.8.8", "172.32.0.1", "100.128.0.1", "example.com", "2606:4700:4700::1111" }) |host|
+        try std.testing.expect(!isPrivateHost(host));
 }
 
-test "resolveLocation handles scheme-relative paths" {
-    try expectResolved("https://example.com/a/b", "//cdn.example/x", "https://cdn.example/x");
-}
-
-test "resolveLocation handles relative paths and dot segments" {
-    try expectResolved("https://example.com/a/b", "foo", "https://example.com/a/foo");
-    try expectResolved("https://example.com/a/b", "./x", "https://example.com/a/x");
-    try expectResolved("https://example.com/a/b/c", "../x", "https://example.com/a/x");
-    try expectResolved("https://example.com/a", "../x", "https://example.com/x");
-}
-
-test "resolveLocation handles query-only locations" {
-    try expectResolved("https://example.com/a/b?old=1", "?q=2", "https://example.com/a/b?q=2");
-}
-
-test "resolveLocation rejects empty and fragment-only locations" {
-    const uri = try std.Uri.parse("https://example.com/a/b");
-    try std.testing.expect(resolveLocation(std.testing.allocator, uri, "example.com", "") == null);
-    try std.testing.expect(resolveLocation(std.testing.allocator, uri, "example.com", "#frag") == null);
+test "proxy scheme restriction" {
+    try std.testing.expect(proxySchemeAllowed("http://proxy:8080"));
+    try std.testing.expect(proxySchemeAllowed("https://proxy:8443"));
+    try std.testing.expect(proxySchemeAllowed("proxy:8080"));
+    try std.testing.expect(!proxySchemeAllowed("socks5h://proxy:1080"));
+    try std.testing.expect(!proxySchemeAllowed("socks5://proxy:1080"));
 }
