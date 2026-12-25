@@ -7,36 +7,24 @@ template: |
 
   **Full Changelog**: https://github.com/$OWNER/$REPOSITORY/compare/$PREVIOUS_TAG...v$RESOLVED_VERSION
 
-autolabeler:
-  - label: "enhancement"
-    title:
-      - "/^feat(\\(.+\\))?:/i"
-  - label: "bug"
-    title:
-      - "/^fix(\\(.+\\))?:/i"
-  - label: "documentation"
-    title:
-      - "/^docs(\\(.+\\))?:/i"
-
 categories:
   - title: "🚀 Features"
-    labels:
-      - "enhancement"
+    semver-increment: minor
+    when:
+      conventional:
+        type: feat
   - title: "🐛 Bug Fixes"
-    labels:
-      - "bug"
+    when:
+      conventional:
+        type: fix
   - title: "📝 Documentation"
-    labels:
-      - "documentation"
+    when:
+      conventional:
+        type: docs
   - title: "⬆️ Dependency Updates"
-    labels:
-      - "dependencies"
+    when:
+      label: dependencies
 
 change-template: "- $PR_TITLE (#$PR_NUMBER) @$PR_AUTHOR"
 change-title-escapes: '\<*_&'
 
-version-resolver:
-  minor:
-    labels:
-      - "enhancement"
-  default: patch
