@@ -1,0 +1,50 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit trial configuration. Reviews are advisory only: no blocking
+# request-changes, no automatic approvals. Remove this file or uninstall
+# the GitHub App to disable.
+language: en-US
+tone_instructions: >-
+  Be direct and terse. Report findings with severity and a concrete fix.
+  No generic praise, no restating what the code does.
+reviews:
+  profile: chill
+  auto_approvals:
+    enabled: false
+  auto_review:
+    enabled: true
+    drafts: false
+    # Review once when the PR opens; further reviews on demand via
+    # "@coderabbitai review" instead of on every push.
+    auto_pause_after_reviewed_commits: 1
+  path_filters:
+    # Dependency pins: hash/url churn is reviewed by CI, not by an LLM.
+    - "!build.zig.zon"
+  path_instructions:
+    - path: "**/*.zig"
+      instructions: |
+        This is Zig 0.17 code. Do not suggest APIs, idioms or stdlib
+        signatures from older Zig versions; if unsure whether something
+        exists in 0.17, say so instead of inventing it.
+
+        Focus on:
+        - Memory management: allocator ownership, missing or misplaced
+          defer/errdefer, leaks on error paths, use-after-free,
+          double-free, slices outliving their backing allocation.
+        - Error handling: errors swallowed, collapsed into generic ones,
+          or unreachable/panic on input that can actually occur.
+        - HTTP, proxy and redirect code: SSRF (redirects to loopback,
+          private or link-local addresses), https-to-http downgrades,
+          credentials or proxy secrets reaching logs or error messages,
+          missing timeouts, and unbounded response/header sizes.
+
+        Do not comment on formatting (zig fmt handles it) or on style
+        the compiler already enforces. Skip praise and summaries of
+        unchanged behaviour.
+    - path: "docs/**"
+      instructions: |
+        Only flag factual errors: wrong flags, defaults, exit codes or
+        examples that would not run. No copy-editing or tone suggestions.
+    - path: "README.md"
+      instructions: |
+        Only flag factual errors: wrong flags, defaults, exit codes or
+        examples that would not run. No copy-editing or tone suggestions.
