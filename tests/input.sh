@@ -685,6 +685,12 @@ schema=$(./zig-out/bin/sql-pipe tests/fixtures/int96.parquet --schema)
 echo "$schema" | grep -q '"ts" TEXT'
 SQL_PIPE_CASE_TEST_PARQUET_INT96
 
+# Parquet Data Page V2: boolean values span two bytes (8 true values).
+run_case 'test_parquet_v2_boolean' <<'SQL_PIPE_CASE_TEST_PARQUET_V2_BOOLEAN'
+result=$(./zig-out/bin/sql-pipe --no-stdin tests/fixtures/bool_v2.parquet "SELECT COUNT(*), SUM(active), group_concat(active,'') FROM (SELECT active FROM bool_v2 ORDER BY rowid)")
+[ "$result" = "16,8,1010101010101010" ]
+SQL_PIPE_CASE_TEST_PARQUET_V2_BOOLEAN
+
 # Fuzzing tests: malformed Parquet files must not crash
 run_case 'test_parquet_fuzz_truncated' <<'SQL_PIPE_CASE_TEST_PARQUET_FUZZ_TRUNCATED'
 # Truncated file (first 50 bytes only — missing footer)
