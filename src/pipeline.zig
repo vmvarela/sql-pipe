@@ -102,6 +102,10 @@ pub fn loadPipelineInputs(
                 fatal("failed to fetch URL: {s} (HTTP {d})", stderr_writer, .usage, .{ url_input.url, status })
             else
                 fatal("failed to fetch URL: {s}", stderr_writer, .usage, .{url_input.url}),
+            error.UrlFetchTimeout => fatal("failed to fetch URL: {s} (timed out)", stderr_writer, .usage, .{url_input.url}),
+            error.UrlFetchProxyFailed => fatal("failed to fetch URL: {s} (proxy error; check proxy environment variables)", stderr_writer, .usage, .{url_input.url}),
+            error.UrlFetchTlsFailed => fatal("failed to fetch URL: {s} (TLS verification failed)", stderr_writer, .usage, .{url_input.url}),
+            error.UrlFetchRedirectBlocked => fatal("failed to fetch URL: {s} (redirect blocked by policy)", stderr_writer, .usage, .{url_input.url}),
         };
         defer allocator.free(fetch_result.body);
 
