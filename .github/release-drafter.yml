@@ -10,20 +10,39 @@ template: |
 categories:
   - title: "🚀 Features"
     semver-increment: minor
+    exclusive: true
     when:
-      conventional:
-        type: feat
+      - labels: [feature, enhancement]
+      - conventional:
+          type: feat
   - title: "🐛 Bug Fixes"
+    exclusive: true
     when:
-      conventional:
-        type: fix
+      - labels: [fix, bugfix, bug]
+      - conventional:
+          type: fix
   - title: "📝 Documentation"
+    exclusive: true
     when:
-      conventional:
-        type: docs
+      - label: documentation
+      - conventional:
+          type: docs
   - title: "⬆️ Dependency Updates"
+    exclusive: true
     when:
       label: dependencies
+  - title: "🧰 Maintenance"
+    when:
+      - label: chore
+      - conventional:
+          type: chore
+  - type: pre-exclude
+    when:
+      label: skip-changelog
+  - type: version-resolver
+    semver-increment: major
+    when:
+      label: major
 
 change-template: "- $PR_TITLE (#$PR_NUMBER) @$PR_AUTHOR"
 change-title-escapes: '\<*_&'
