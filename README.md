@@ -335,6 +335,8 @@ $ printf 'name,age\nAlice,30\nBob,25' | sql-pipe -O xml 'SELECT * FROM t'
 $ cat data.xml | sql-pipe -I xml 'SELECT name FROM t WHERE age > 25'
 ```
 
+XML input must be well-formed UTF-8 XML. Undefined entities (e.g. `&copy;`), unescaped ampersands, invalid tags or attributes, and trailing content are errors. Use numeric character references (e.g. `&#169;`) or literal UTF-8 characters instead. DTDs (DOCTYPE) are not supported. Element names retain their namespace prefixes as literal column names; namespace resolution and schema validation are not performed. Nested XML and CDATA are preserved as raw markup, and self-closing columns remain NULL rather than empty strings.
+
 Real-world XML documents (RSS feeds, API responses) nest rows inside a container element. Use `--xml-root` to navigate to the row container and `--xml-row` to filter by element tag:
 
 ```sh

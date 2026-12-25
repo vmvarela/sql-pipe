@@ -1250,3 +1250,69 @@ grep -q 'integer overflow' "$dir/err"
 SQL_PIPE_CASE_TEST_CHECKSUM_STREAMING
 
 run_table_writes
+
+run_case 'test_xml_strict_valid_values' <<'SQL_PIPE_CASE_XML_STRICT_VALID'
+set -euo pipefail
+xml=$'<r xmlns:d="urn:test"><row><d:name>Víctor &amp; &#169;</d:name><nested>A<b a=\'1\' >B &amp;</b>C</nested><cdata><![CDATA[A<b> &copy;]]></cdata><line>A\r\nB</line><null/><empty></empty></row></r>'
+result=$(printf '%s' "$xml" | ./zig-out/bin/sql-pipe -I xml 'SELECT "d:name" FROM t')
+[ "$result" = 'Víctor & ©' ]
+result=$(printf '%s' "$xml" | ./zig-out/bin/sql-pipe -I xml 'SELECT nested FROM t')
+[ "$result" = "A<b a='1' >B &amp;</b>C" ]
+result=$(printf '%s' "$xml" | ./zig-out/bin/sql-pipe -I xml 'SELECT cdata FROM t')
+[ "$result" = '<![CDATA[A<b> &copy;]]>' ]
+result=$(printf '%s' "$xml" | ./zig-out/bin/sql-pipe -I xml 'SELECT hex(line)||":"||typeof("null")||":"||typeof(empty)||":"||length(empty) FROM t')
+[ "$result" = '410D0A42:null:text:0' ]
+SQL_PIPE_CASE_XML_STRICT_VALID
+
+run_case 'test_xml_strict_malformed_documents' <<'SQL_PIPE_CASE_XML_STRICT_MALFORMED'
+set -euo pipefail
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+for doc in \
+  '<r><row><x>&copy;</x></row></r>' \
+  '<r><row><x>A & B</x></row></r>' \
+  '<r><row><x>&#0;</x></row></r>' \
+  '<r><row><x a="1" a="2">x</x></row></r>' \
+  '<r><row><x>1</x></row></r><extra/>' \
+  '<r><row><x>1</x></row>' \
+  '<!DOCTYPE r [<!ENTITY x SYSTEM "file:///nonexistent">]><r><row><x>&x;</x></row></r>'; do
+    code=0
+    printf '%s' "$doc" | ./zig-out/bin/sql-pipe -I xml 'SELECT * FROM t' >"$dir/out" 2>"$dir/err" || code=$?
+    [ "$code" -eq 2 ]
+    [ ! -s "$dir/out" ]
+    grep -q 'xml: line' "$dir/err"
+done
+SQL_PIPE_CASE_XML_STRICT_MALFORMED
+
+run_case 'test_xml_strict_validates_skipped_and_remaining_content' <<'SQL_PIPE_CASE_XML_STRICT_REMAINING'
+set -euo pipefail
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+for doc in \
+  '<feed><meta><a></b></meta><channel><item><x>1</x></item></channel></feed>' \
+  '<feed><channel><item><x>1</x></item><skip><a></b></skip></channel></feed>' \
+  '<feed><channel><item><x>1</x></item></channel><tail><a></b></tail></feed>'; do
+    for mode in query validate columns; do
+        args=(-I xml --xml-root channel --xml-row item)
+        case "$mode" in
+            query) args+=('SELECT * FROM t');;
+            *) args+=(--inspect "$mode");;
+        esac
+        code=0
+        printf '%s' "$doc" | ./zig-out/bin/sql-pipe "${args[@]}" >"$dir/out" 2>"$dir/err" || code=$?
+        [ "$code" -eq 2 ]
+        [ ! -s "$dir/out" ]
+        grep -q 'xml: line' "$dir/err"
+    done
+done
+bin=./zig-out/bin/sql-pipe
+"$bin" --no-stdin --save "$dir/keep.db" 'CREATE TABLE keep(x)' >/dev/null
+"$bin" --no-stdin --save "$dir/keep.db" 'INSERT INTO keep VALUES (7)' >/dev/null
+printf 'keep\n' > "$dir/report"
+code=0
+printf '<r><row><x>1</x></row></r><extra/>' | "$bin" -I xml --save "$dir/keep.db" --output "$dir/report" 'SELECT * FROM t' 2>"$dir/err" || code=$?
+[ "$code" -eq 2 ]
+cmp -s "$dir/report" <(printf 'keep\n')
+[ "$("$bin" --no-stdin --save "$dir/keep.db" 'SELECT x FROM keep')" = 7 ]
+[ "$("$bin" --no-stdin --save "$dir/keep.db" 'SELECT count(*) FROM sqlite_master WHERE name="t"')" = 0 ]
+SQL_PIPE_CASE_XML_STRICT_REMAINING

@@ -81,6 +81,9 @@ pub fn build(b: *std.Build) void {
     exe.root_module.addImport("zio", zio_dep.module("zio"));
     exe.root_module.addImport("kite", kite_dep.module("kite"));
 
+    const zig_xml = b.dependency("zig_xml", .{ .target = target, .optimize = optimize });
+    exe.root_module.addImport("zig_xml", zig_xml.module("xml"));
+
     if (bundle_sqlite) {
         exe.root_module.addIncludePath(b.path("lib"));
         exe.root_module.addCSourceFile(.{

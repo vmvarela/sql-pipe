@@ -25,9 +25,10 @@
 //!   Each child of a row element is a column (element name = column name,
 //!   text content = value). Nested elements inside a column are captured as
 //!   raw XML strings. Supported entities: &amp; &lt; &gt; &quot; &apos;
-//!   CDATA sections are preserved as raw markup.
+//!   CDATA sections are preserved as raw markup. Input must be well-formed UTF-8 XML; no DTDs.
 
 const std = @import("std");
+const xml = @import("zig_xml");
 const c = @import("c");
 
 const sqlite_helpers = @import("sqlite.zig");
@@ -204,464 +205,138 @@ pub fn writeXmlFooter(writer: *std.Io.Writer, root_name: []const u8) !void {
     try writer.writeAll(">\n");
 }
 
-// ─── XML Parser ───────────────────────────────────────
+// zig-xml validates the document; this adapter only maps its events to rows.
+const XmlParser = struct {
+    reader: xml.Reader.Static,
+    allocator: std.mem.Allocator,
+    stderr: *std.Io.Writer,
 
-/// Minimal row-based XML parser with line/column error reporting.
-///
-/// Supported constructs:
-///   XML declaration, comments, processing instructions (all skipped in prologue)
-///   Root element with arbitrary attributes
-///   Row elements (direct children of root) with arbitrary attributes
-///   Column elements: text content (entities decoded) or nested elements (raw XML)
-///   CDATA sections (treated as raw content markup)
-///
-/// Usage:
-///   var p = XmlParser.init(data);
-///   p.skipPrologue(err_writer);
-///   const root = p.readRootOpen(err_writer);
-///   while (try p.nextRow(allocator, root, null, err_writer)) |cols| {
-///       defer { for (cols) |col| { if (col.value) |v| allocator.free(v); } allocator.free(cols); }
-///       // use cols[i].name and cols[i].value
-///   }
-pub const XmlParser = struct {
-    data: []const u8,
-    pos: usize,
-    line: usize,
-    col: usize,
-
-    /// A single column extracted from a row element.
-    pub const Column = struct {
-        /// Element name — a slice of the parser's data buffer (not allocated).
+    const Column = struct {
         name: []const u8,
-        /// Decoded text content, or raw XML for mixed/nested content.
-        /// Null for self-closing elements (<tag/>). Owned: free with allocator.
         value: ?[]u8,
     };
 
-    pub fn init(data: []const u8) XmlParser {
-        return .{ .data = data, .pos = 0, .line = 1, .col = 1 };
-    }
-
-    // ─── Primitives ──────────────────────────────────────
-
-    fn peek(self: *const XmlParser) ?u8 {
-        return if (self.pos < self.data.len) self.data[self.pos] else null;
-    }
-
-    fn advance(self: *XmlParser) void {
-        if (self.pos >= self.data.len) return;
-        if (self.data[self.pos] == '\n') {
-            self.line += 1;
-            self.col = 1;
-        } else {
-            self.col += 1;
-        }
-        self.pos += 1;
-    }
-
-    fn skipWs(self: *XmlParser) void {
-        while (self.peek()) |ch| switch (ch) {
-            ' ', '\t', '\r', '\n' => self.advance(),
-            else => break,
+    fn init(allocator: std.mem.Allocator, data: []const u8, stderr: *std.Io.Writer) XmlParser {
+        return .{
+            .reader = .init(allocator, data, .{ .namespace_aware = false, .updateLocation = countBytes }),
+            .allocator = allocator,
+            .stderr = stderr,
         };
     }
 
-    fn startsWith(self: *const XmlParser, s: []const u8) bool {
-        return self.pos + s.len <= self.data.len and
-            std.mem.eql(u8, self.data[self.pos .. self.pos + s.len], s);
+    fn deinit(self: *XmlParser) void {
+        self.reader.deinit();
     }
 
-    fn fatalAt(self: *const XmlParser, comptime fmt: []const u8, err_writer: *std.Io.Writer, args: anytype) noreturn {
-        fatal("xml: line {d}, col {d}: " ++ fmt, err_writer, .csv_error, .{ self.line, self.col } ++ args);
+    // Use the reader's public location callback to preserve original byte slices.
+    fn countBytes(loc: *xml.Location, bytes: []const u8) void {
+        loc.column += bytes.len;
     }
 
-    // ─── Skip helpers ────────────────────────────────────
-
-    /// Advance past the first occurrence of `delim`; fatal if not found.
-    fn skipUntilStr(self: *XmlParser, comptime delim: []const u8, err_writer: *std.Io.Writer) void {
-        while (self.pos + delim.len <= self.data.len) {
-            if (std.mem.eql(u8, self.data[self.pos .. self.pos + delim.len], delim)) {
-                for (delim) |_| self.advance();
-                return;
-            }
-            self.advance();
-        }
-        self.fatalAt("unexpected end of input looking for '{s}'", err_writer, .{delim});
+    fn failAt(self: *XmlParser, byte_offset: usize, comptime fmt: []const u8, args: anytype) noreturn {
+        var loc: xml.Location = .{ .line = 1, .column = 1 };
+        xml.Location.updateBytes(&loc, self.reader.data[0..byte_offset]);
+        fatal("xml: line {d}, col {d}: " ++ fmt, self.stderr, .csv_error, .{ loc.line, loc.column } ++ args);
     }
 
-    fn skipComment(self: *XmlParser, err_writer: *std.Io.Writer) void {
-        // Pre: positioned at "<!--"
-        self.advance();
-        self.advance();
-        self.advance();
-        self.advance(); // past "<!--"
-        self.skipUntilStr("-->", err_writer);
+    fn readError(self: *XmlParser, err: xml.Reader.ReadError) noreturn {
+        if (err == error.MalformedXml)
+            self.failAt(self.reader.interface.errorLocation().column - 1, "{s}", .{@tagName(self.reader.interface.errorCode())});
+        fatal("xml: {s}", self.stderr, .csv_error, .{@errorName(err)});
     }
 
-    fn skipProcessingInstruction(self: *XmlParser, err_writer: *std.Io.Writer) void {
-        // Pre: positioned at "<?"
-        self.advance();
-        self.advance(); // past "<?"
-        self.skipUntilStr("?>", err_writer);
+    fn read(self: *XmlParser) xml.Reader.Node {
+        return self.reader.interface.read() catch |err| self.readError(err);
     }
 
-    fn skipWsAndMisc(self: *XmlParser, err_writer: *std.Io.Writer) void {
-        while (true) {
-            self.skipWs();
-            if (self.startsWith("<!--")) self.skipComment(err_writer) else if (self.startsWith("<?")) self.skipProcessingInstruction(err_writer) else break;
-        }
+    fn offset(self: *XmlParser) usize {
+        return self.reader.interface.location().column - 1;
     }
 
-    // ─── Name reading ────────────────────────────────────
+    fn name(self: *XmlParser) []const u8 {
+        const start = self.offset() + 1;
+        const len = self.reader.interface.elementName().len;
+        return self.reader.data[start..][0..len];
+    }
 
-    /// Read an XML name; fatal if the current position is not the start of a name.
-    fn readName(self: *XmlParser, err_writer: *std.Io.Writer) []const u8 {
-        const start = self.pos;
-        // XML NameStartChar: letter, '_', ':' (digits not allowed as first char)
-        const first = self.peek() orelse self.fatalAt("expected element name", err_writer, .{});
-        switch (first) {
-            'a'...'z', 'A'...'Z', '_', ':' => self.advance(),
-            else => self.fatalAt("expected element name", err_writer, .{}),
-        }
-        // NameChar: letter, digit, '-', '.', '_', ':'
-        while (self.peek()) |ch| switch (ch) {
-            'a'...'z', 'A'...'Z', '0'...'9', '-', '.', '_', ':' => self.advance(),
-            else => break,
+    fn skipElement(self: *XmlParser) void {
+        self.reader.interface.skipElement() catch |err| self.readError(err);
+    }
+
+    fn finish(self: *XmlParser) void {
+        while (self.read() != .eof) {}
+    }
+
+    fn openContainer(self: *XmlParser, root: ?[]const u8) void {
+        self.reader.interface.skipProlog() catch |err| self.readError(err);
+        const wanted = root orelse return;
+        if (std.mem.eql(u8, self.name(), wanted)) return;
+        while (true) switch (self.read()) {
+            .element_start => {
+                if (std.mem.eql(u8, self.name(), wanted)) return;
+                self.skipElement();
+            },
+            .element_end, .eof => self.failAt(self.offset(), "element '{s}' not found as a direct child of the root", .{wanted}),
+            else => {},
         };
-        return self.data[start..self.pos];
     }
 
-    // ─── Tag close ───────────────────────────────────────
-
-    /// Skip attributes and close the tag.  Returns true when self-closing (`/>`).
-    fn skipAttrsClose(self: *XmlParser, err_writer: *std.Io.Writer) bool {
-        while (true) {
-            if (self.peek() == null) self.fatalAt("unexpected end of input in tag", err_writer, .{});
-            const ch = self.peek().?;
-            if (ch == '>') {
-                self.advance();
-                return false;
-            }
-            if (ch == '/' and self.pos + 1 < self.data.len and self.data[self.pos + 1] == '>') {
-                self.advance();
-                self.advance();
-                return true;
-            }
-            if (ch == '"') {
-                self.advance();
-                while (self.peek() != null and self.peek().? != '"') self.advance();
-                if (self.peek() == null) self.fatalAt("unterminated attribute value", err_writer, .{});
-                self.advance(); // closing '"'
-            } else if (ch == '\'') {
-                self.advance();
-                while (self.peek() != null and self.peek().? != '\'') self.advance();
-                if (self.peek() == null) self.fatalAt("unterminated attribute value", err_writer, .{});
-                self.advance(); // closing '\''
-            } else {
-                self.advance();
-            }
-        }
+    fn nextTag(self: *XmlParser) xml.Reader.Node {
+        while (true) switch (self.read()) {
+            .element_start => return .element_start,
+            .element_end => return .element_end,
+            .comment, .pi => {},
+            .text => if (std.mem.trim(u8, self.reader.interface.textRaw(), " \t\r\n").len != 0)
+                self.failAt(self.offset(), "expected element", .{}),
+            else => self.failAt(self.offset(), "expected element", .{}),
+        };
     }
 
-    // ─── Content reading ─────────────────────────────────
-
-    /// Read element content (text and/or nested elements) until the matching close tag.
-    ///
-    /// Pre:  positioned just after the element's opening tag '>'
-    ///       elem_name is the element whose content we are reading
-    /// Post: returns an owned allocated slice (caller frees):
-    ///         pure text → entities decoded (& < > " ')
-    ///         mixed/nested content → raw XML substring (no entity decoding)
-    ///       position is just after the closing '</elem_name>'
-    fn readContent(
-        self: *XmlParser,
-        allocator: std.mem.Allocator,
-        err_writer: *std.Io.Writer,
-        elem_name: []const u8,
-    ) ![]u8 {
-        const start = self.pos;
+    fn readValue(self: *XmlParser) !?[]u8 {
+        const open = self.offset();
+        var node = self.read();
+        const start = self.offset();
+        if (node == .element_end and start == open) return null;
         var depth: usize = 0;
-        var has_nested = false;
-        // Stack of open nested element names (slices into self.data — no allocation per entry).
-        // Invariant: tag_stack.items.len == depth at all times.
-        var tag_stack: std.ArrayList([]const u8) = .empty;
-        defer tag_stack.deinit(allocator);
-
-        while (self.pos < self.data.len) {
-            if (self.peek().? != '<') {
-                self.advance();
-                continue;
-            }
-            if (self.startsWith("<!--")) {
-                has_nested = true;
-                self.skipComment(err_writer);
-            } else if (self.startsWith("<![CDATA[")) {
-                has_nested = true;
-                for ("<![CDATA[") |_| self.advance();
-                self.skipUntilStr("]]>", err_writer);
-            } else if (self.startsWith("<?")) {
-                self.skipProcessingInstruction(err_writer);
-            } else if (self.startsWith("</")) {
+        var mixed = false;
+        while (true) : (node = self.read()) switch (node) {
+            .element_start => {
+                mixed = true;
+                depth += 1;
+            },
+            .element_end => {
                 if (depth == 0) {
-                    // This is our closing tag
-                    const content_end = self.pos;
-                    self.advance();
-                    self.advance(); // "</"
-                    self.skipWs();
-                    const close_name = self.readName(err_writer);
-                    self.skipWs();
-                    if (self.peek() != '>') self.fatalAt("expected '>' after closing tag name", err_writer, .{});
-                    self.advance();
-                    if (!std.mem.eql(u8, close_name, elem_name))
-                        self.fatalAt("expected '</{s}>' but found '</{s}>'", err_writer, .{ elem_name, close_name });
-                    const raw = self.data[start..content_end];
-                    // Pure text → decode entities; mixed/nested → keep as raw XML
-                    if (!has_nested) return decodeEntities(allocator, raw);
-                    return allocator.dupe(u8, raw);
+                    const raw = self.reader.data[start..self.offset()];
+                    return if (mixed) try self.allocator.dupe(u8, raw) else try decodeEntities(self.allocator, raw);
                 }
-                // Closing tag of a nested element — verify name matches the open tag on the stack
                 depth -= 1;
-                self.advance();
-                self.advance(); // "</"
-                const close_name = self.readName(err_writer);
-                self.skipWs();
-                if (self.peek() == '>') self.advance();
-                const expected = tag_stack.pop().?; // safe: every closing tag at depth>0 was preceded by an opening push
-                if (!std.mem.eql(u8, close_name, expected))
-                    self.fatalAt("mismatched closing tag: expected '</{s}>' but found '</{s}>'", err_writer, .{ expected, close_name });
-            } else {
-                // Opening tag of a nested element
-                has_nested = true;
-                self.advance(); // '<'
-                const nested_name = self.readName(err_writer);
-                const self_closing = self.skipAttrsClose(err_writer);
-                if (!self_closing) {
-                    depth += 1;
-                    try tag_stack.append(allocator, nested_name);
-                }
-            }
-        }
-        self.fatalAt("unexpected end of input: unclosed element '{s}'", err_writer, .{elem_name});
+            },
+            .comment, .pi, .cdata => mixed = true,
+            .eof => self.failAt(self.offset(), "unexpected end of element", .{}),
+            else => {},
+        };
     }
 
-    // ─── Element skip ────────────────────────────────────
-
-    /// Skip the body and closing tag of an element.
-    ///
-    /// Pre:  positioned just after the element's opening tag '>'
-    /// Post: positioned just after the element's closing '</tag>'
-    ///       properly handles nested elements, comments, CDATA, and PIs
-    fn skipElementBody(self: *XmlParser, tag: []const u8, err_writer: *std.Io.Writer) void {
-        // depth counts unclosed nested elements inside the one we are skipping
-        var depth: usize = 0;
-        while (true) {
-            const ch = self.peek() orelse break;
-            if (ch != '<') {
-                self.advance();
+    fn nextRow(self: *XmlParser, row_filter: ?[]const u8) !?[]Column {
+        while (self.nextTag() == .element_start) {
+            if (row_filter) |filter| if (!std.mem.eql(u8, self.name(), filter)) {
+                self.skipElement();
                 continue;
-            }
-            if (self.startsWith("<!--")) {
-                self.skipComment(err_writer);
-            } else if (self.startsWith("<![CDATA[")) {
-                for ("<![CDATA[") |_| self.advance();
-                self.skipUntilStr("]]>", err_writer);
-            } else if (self.startsWith("<?")) {
-                self.skipProcessingInstruction(err_writer);
-            } else if (self.startsWith("</")) {
-                if (depth == 0) {
-                    // Closing tag of the element we are skipping — validate name
-                    self.advance();
-                    self.advance(); // "</"
-                    self.skipWs();
-                    const close_name = self.readName(err_writer);
-                    self.skipWs();
-                    if (self.peek() != '>') self.fatalAt("expected '>' after closing tag name", err_writer, .{});
-                    self.advance();
-                    if (!std.mem.eql(u8, close_name, tag))
-                        self.fatalAt("expected '</{s}>' but found '</{s}>'", err_writer, .{ tag, close_name });
-                    return;
-                }
-                // Closing tag of a nested element
-                depth -= 1;
-                self.advance();
-                self.advance(); // "</"
-                _ = self.readName(err_writer);
-                self.skipWs();
-                if (self.peek() == '>') self.advance();
-            } else {
-                // Opening tag of a nested element (possibly self-closing)
-                self.advance(); // '<'
-                _ = self.readName(err_writer);
-                const self_closing = self.skipAttrsClose(err_writer);
-                if (!self_closing) depth += 1;
-            }
-        }
-        self.fatalAt("unexpected end of input: unclosed element '{s}'", err_writer, .{tag});
-    }
-
-    // ─── High-level API ──────────────────────────────────
-
-    /// Skip the XML prologue: declaration, processing instructions, comments.
-    pub fn skipPrologue(self: *XmlParser, err_writer: *std.Io.Writer) void {
-        self.skipWs();
-        if (self.startsWith("<?")) self.skipProcessingInstruction(err_writer);
-        self.skipWsAndMisc(err_writer);
-    }
-
-    /// Expect and consume the root element's opening tag.
-    /// Returns the root element name (a slice of the parser's data buffer).
-    /// Fatal if the input doesn't start with '<' or if the element is self-closing.
-    pub fn readRootOpen(self: *XmlParser, err_writer: *std.Io.Writer) []const u8 {
-        if (self.peek() != '<') self.fatalAt("expected '<' to start root element", err_writer, .{});
-        self.advance(); // '<'
-        const name = self.readName(err_writer);
-        const self_closing = self.skipAttrsClose(err_writer);
-        if (self_closing) self.fatalAt("root element is self-closing (no rows possible)", err_writer, .{});
-        return name;
-    }
-
-    /// Navigate to the named container element for row iteration.
-    ///
-    /// Pre:  skipPrologue() has been called; positioned at the first '<'
-    /// Post: positioned just after the opening '>' of the xml_root element
-    ///
-    /// If the actual document root matches xml_root, it is consumed directly.
-    /// Otherwise the actual root is consumed and its direct children are scanned
-    /// until xml_root is found; all non-matching children are skipped entirely.
-    /// Fatal if xml_root is not found or is self-closing.
-    pub fn navigateToRoot(self: *XmlParser, xml_root: []const u8, err_writer: *std.Io.Writer) void {
-        if (self.peek() != '<') self.fatalAt("expected '<' to start root element", err_writer, .{});
-        self.advance(); // '<'
-        const actual_root = self.readName(err_writer);
-        const actual_self_closing = self.skipAttrsClose(err_writer);
-
-        // Fast path: actual root already is the target container
-        if (std.mem.eql(u8, actual_root, xml_root)) {
-            if (actual_self_closing)
-                self.fatalAt("element '{s}' is self-closing (no rows possible)", err_writer, .{xml_root});
-            return;
-        }
-
-        if (actual_self_closing)
-            self.fatalAt("element '{s}' not found (actual root '{s}' is self-closing)", err_writer, .{ xml_root, actual_root });
-
-        // Search direct children of the actual root for xml_root
-        while (true) {
-            self.skipWsAndMisc(err_writer);
-            if (self.peek() == null)
-                self.fatalAt("element '{s}' not found in document", err_writer, .{xml_root});
-            // Reached end of actual root without finding the target
-            if (self.startsWith("</"))
-                self.fatalAt("element '{s}' not found as a direct child of '{s}'", err_writer, .{ xml_root, actual_root });
-            // Skip text nodes between sibling elements
-            if (self.peek() != '<') {
-                while (self.peek()) |skip_ch| if (skip_ch != '<') self.advance() else break;
-                continue;
-            }
-            self.advance(); // '<'
-            const child_tag = self.readName(err_writer);
-            const child_self_closing = self.skipAttrsClose(err_writer);
-            if (std.mem.eql(u8, child_tag, xml_root)) {
-                if (child_self_closing)
-                    self.fatalAt("element '{s}' is self-closing (no rows possible)", err_writer, .{xml_root});
-                return;
-            }
-            // Skip this non-matching child entirely
-            if (!child_self_closing) self.skipElementBody(child_tag, err_writer);
-        }
-    }
-
-    /// Read the next row element from the XML stream.
-    ///
-    /// Pre:  positioned after the root opening tag (or a previous row's closing tag)
-    /// Post: returns null when the root closing tag is reached (no more rows)
-    ///       returns an owned slice of Column structs for the next matching row
-    ///       caller must free each col.value (when non-null) and the slice itself
-    ///
-    /// row_tag_filter: when non-null, elements not matching this tag are skipped
-    pub fn nextRow(
-        self: *XmlParser,
-        allocator: std.mem.Allocator,
-        root_name: []const u8,
-        row_tag_filter: ?[]const u8,
-        err_writer: *std.Io.Writer,
-    ) !?[]Column {
-        while (true) {
-            self.skipWsAndMisc(err_writer);
-            if (self.peek() == null)
-                self.fatalAt("unexpected end of input: missing '</{s}>'", err_writer, .{root_name});
-
-            // Root closing tag → end of rows
-            if (self.startsWith("</")) {
-                self.advance();
-                self.advance(); // "</"
-                self.skipWs();
-                const close_name = self.readName(err_writer);
-                if (!std.mem.eql(u8, close_name, root_name))
-                    self.fatalAt("expected '</{s}>' but found '</{s}>'", err_writer, .{ root_name, close_name });
-                self.skipWs();
-                if (self.peek() == '>') self.advance();
-                return null;
-            }
-
-            // Row opening tag
-            if (self.peek() != '<') self.fatalAt("expected '<' to start row element", err_writer, .{});
-            self.advance(); // '<'
-            const row_tag = self.readName(err_writer);
-            const row_self_close = self.skipAttrsClose(err_writer);
-
-            // Skip elements that don't match the row tag filter
-            if (row_tag_filter) |filter| {
-                if (!std.mem.eql(u8, row_tag, filter)) {
-                    if (!row_self_close) self.skipElementBody(row_tag, err_writer);
-                    continue;
-                }
-            }
-
+            };
             var cols: std.ArrayList(Column) = .empty;
             errdefer {
-                for (cols.items) |col| if (col.value) |v| allocator.free(v);
-                cols.deinit(allocator);
+                for (cols.items) |col| if (col.value) |v| self.allocator.free(v);
+                cols.deinit(self.allocator);
             }
-
-            if (!row_self_close) {
-                while (true) {
-                    self.skipWsAndMisc(err_writer);
-                    if (self.peek() == null)
-                        self.fatalAt("unexpected end of input in row element", err_writer, .{});
-
-                    // Row closing tag
-                    if (self.startsWith("</")) {
-                        self.advance();
-                        self.advance(); // "</"
-                        self.skipWs();
-                        const close_row = self.readName(err_writer);
-                        if (!std.mem.eql(u8, close_row, row_tag))
-                            self.fatalAt("expected '</{s}>' but found '</{s}>'", err_writer, .{ row_tag, close_row });
-                        self.skipWs();
-                        if (self.peek() == '>') self.advance();
-                        break;
-                    }
-
-                    // Column opening tag
-                    if (self.peek() != '<')
-                        self.fatalAt("expected '<' to start column element", err_writer, .{});
-                    self.advance(); // '<'
-                    const col_tag = self.readName(err_writer);
-                    const col_self_close = self.skipAttrsClose(err_writer);
-
-                    const value: ?[]u8 = if (col_self_close)
-                        null
-                    else
-                        try self.readContent(allocator, err_writer, col_tag);
-
-                    try cols.append(allocator, .{ .name = col_tag, .value = value });
-                }
+            while (self.nextTag() == .element_start) {
+                const col_name = self.name();
+                try cols.ensureUnusedCapacity(self.allocator, 1);
+                cols.appendAssumeCapacity(.{ .name = col_name, .value = try self.readValue() });
             }
-
-            const owned = try cols.toOwnedSlice(allocator);
-            return owned;
+            return try cols.toOwnedSlice(self.allocator);
         }
+        self.finish();
+        return null;
     }
 };
 
@@ -696,16 +371,14 @@ pub fn getXmlColumnNames(
     defer allocator.free(buf);
     if (buf.len == 0) fatal("empty input", stderr_writer, .csv_error, .{});
 
-    var p = XmlParser.init(buf);
-    p.skipPrologue(stderr_writer);
-    const root_name: []const u8 = if (xml_root) |r| blk: {
-        p.navigateToRoot(r, stderr_writer);
-        break :blk r;
-    } else p.readRootOpen(stderr_writer);
+    var p = XmlParser.init(allocator, buf, stderr_writer);
+    defer p.deinit();
+    p.openContainer(xml_root);
 
-    const cols = p.nextRow(allocator, root_name, xml_row, stderr_writer) catch
+    const cols = p.nextRow(xml_row) catch
         fatal("out of memory parsing XML", stderr_writer, .csv_error, .{});
     if (cols == null) fatalNoRows(xml_row, stderr_writer);
+    p.finish();
     defer {
         for (cols.?) |col| if (col.value) |v| allocator.free(v);
         allocator.free(cols.?);
@@ -748,18 +421,15 @@ pub fn summarizeXml(
     defer allocator.free(buf);
     if (buf.len == 0) fatal("empty input", stderr_writer, .csv_error, .{});
 
-    var p = XmlParser.init(buf);
-    p.skipPrologue(stderr_writer);
-    const root_name: []const u8 = if (xml_root) |r| blk: {
-        p.navigateToRoot(r, stderr_writer);
-        break :blk r;
-    } else p.readRootOpen(stderr_writer);
+    var p = XmlParser.init(allocator, buf, stderr_writer);
+    defer p.deinit();
+    p.openContainer(xml_root);
 
     var row_count: usize = 0;
     var col_names: ?[][]const u8 = null;
 
     while (true) {
-        const cols = p.nextRow(allocator, root_name, xml_row, stderr_writer) catch
+        const cols = p.nextRow(xml_row) catch
             fatal("out of memory parsing XML", stderr_writer, .csv_error, .{});
         if (cols == null) break;
         defer {
@@ -809,12 +479,9 @@ pub fn loadXmlInput(
     defer allocator.free(buf);
     if (buf.len == 0) return 0; // Empty input - return 0 rows gracefully
 
-    var p = XmlParser.init(buf);
-    p.skipPrologue(stderr_writer);
-    const root_name: []const u8 = if (xml_root) |r| blk: {
-        p.navigateToRoot(r, stderr_writer);
-        break :blk r;
-    } else p.readRootOpen(stderr_writer);
+    var p = XmlParser.init(allocator, buf, stderr_writer);
+    defer p.deinit();
+    p.openContainer(xml_root);
 
     // Column names determined from the first row; kept for schema consistency
     var col_names: ?[][]const u8 = null;
@@ -832,7 +499,7 @@ pub fn loadXmlInput(
     var in_transaction = false;
 
     while (true) {
-        const cols = p.nextRow(allocator, root_name, xml_row, stderr_writer) catch
+        const cols = p.nextRow(xml_row) catch
             fatal("out of memory parsing XML", stderr_writer, .csv_error, .{});
         if (cols == null) break;
 
@@ -965,12 +632,11 @@ test "XmlParser.nextRow: simple row with two columns" {
     var err_writer: std.Io.Writer = .fixed(&err_buf);
 
     const input = "<results><row><name>Alice</name><age>30</age></row></results>";
-    var p = XmlParser.init(input);
-    p.skipPrologue(&err_writer);
-    const root = p.readRootOpen(&err_writer);
-    try std.testing.expectEqualStrings("results", root);
+    var p = XmlParser.init(std.testing.allocator, input, &err_writer);
+    defer p.deinit();
+    p.openContainer(null);
 
-    const cols = try p.nextRow(allocator, root, null, &err_writer);
+    const cols = try p.nextRow(null);
     try std.testing.expect(cols != null);
     defer {
         for (cols.?) |col| if (col.value) |v| allocator.free(v);
@@ -983,7 +649,7 @@ test "XmlParser.nextRow: simple row with two columns" {
     try std.testing.expectEqualStrings("30", cols.?[1].value.?);
 
     // No more rows
-    const next = try p.nextRow(allocator, root, null, &err_writer);
+    const next = try p.nextRow(null);
     try std.testing.expect(next == null);
 }
 
@@ -993,11 +659,11 @@ test "XmlParser.nextRow: self-closing column is null" {
     var err_writer: std.Io.Writer = .fixed(&err_buf);
 
     const input = "<r><row><name/><age>5</age></row></r>";
-    var p = XmlParser.init(input);
-    p.skipPrologue(&err_writer);
-    const root = p.readRootOpen(&err_writer);
+    var p = XmlParser.init(std.testing.allocator, input, &err_writer);
+    defer p.deinit();
+    p.openContainer(null);
 
-    const cols = try p.nextRow(allocator, root, null, &err_writer);
+    const cols = try p.nextRow(null);
     try std.testing.expect(cols != null);
     defer {
         for (cols.?) |col| if (col.value) |v| allocator.free(v);
@@ -1015,11 +681,11 @@ test "XmlParser.nextRow: entities decoded in content" {
     var err_writer: std.Io.Writer = .fixed(&err_buf);
 
     const input = "<r><row><val>Alice &amp; Bob &lt;test&gt;</val></row></r>";
-    var p = XmlParser.init(input);
-    p.skipPrologue(&err_writer);
-    const root = p.readRootOpen(&err_writer);
+    var p = XmlParser.init(std.testing.allocator, input, &err_writer);
+    defer p.deinit();
+    p.openContainer(null);
 
-    const cols = try p.nextRow(allocator, root, null, &err_writer);
+    const cols = try p.nextRow(null);
     try std.testing.expect(cols != null);
     defer {
         for (cols.?) |col| if (col.value) |v| allocator.free(v);
@@ -1029,16 +695,15 @@ test "XmlParser.nextRow: entities decoded in content" {
 }
 
 test "XmlParser.nextRow: empty document returns null" {
-    const allocator = std.testing.allocator;
     var err_buf: [256]u8 = undefined;
     var err_writer: std.Io.Writer = .fixed(&err_buf);
 
     const input = "<r></r>";
-    var p = XmlParser.init(input);
-    p.skipPrologue(&err_writer);
-    const root = p.readRootOpen(&err_writer);
+    var p = XmlParser.init(std.testing.allocator, input, &err_writer);
+    defer p.deinit();
+    p.openContainer(null);
 
-    const cols = try p.nextRow(allocator, root, null, &err_writer);
+    const cols = try p.nextRow(null);
     try std.testing.expect(cols == null);
 }
 
@@ -1047,79 +712,24 @@ test "XmlParser: XML declaration in prologue" {
     var err_writer: std.Io.Writer = .fixed(&err_buf);
 
     const input = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<results></results>";
-    var p = XmlParser.init(input);
-    p.skipPrologue(&err_writer);
-    const root = p.readRootOpen(&err_writer);
-    try std.testing.expectEqualStrings("results", root);
+    var p = XmlParser.init(std.testing.allocator, input, &err_writer);
+    defer p.deinit();
+    p.openContainer(null);
+    try std.testing.expectEqualStrings("results", p.name());
+    try std.testing.expect(try p.nextRow(null) == null);
 }
 
-test "XmlParser.skipElementBody: skips body and validates closing tag" {
-    var err_buf: [256]u8 = undefined;
-    var err_writer: std.Io.Writer = .fixed(&err_buf);
-
-    // Parser positioned just after <skip>'s '>' — body + closing tag + next element
-    const input = "<inner>text</inner></skip><keep/>";
-    var p = XmlParser.init(input);
-    p.skipElementBody("skip", &err_writer);
-    // Should now be positioned at "<keep/>"
-    try std.testing.expectEqualStrings("<keep/>", p.data[p.pos..]);
-}
-
-test "XmlParser.skipElementBody: handles nested elements" {
-    var err_buf: [256]u8 = undefined;
-    var err_writer: std.Io.Writer = .fixed(&err_buf);
-
-    const input = "<a><b><c>x</c></b></a></skip>tail";
-    var p = XmlParser.init(input);
-    p.skipElementBody("skip", &err_writer);
-    try std.testing.expectEqualStrings("tail", p.data[p.pos..]);
-}
-
-test "XmlParser.navigateToRoot: fast path — actual root matches" {
-    var err_buf: [256]u8 = undefined;
-    var err_writer: std.Io.Writer = .fixed(&err_buf);
-
-    const input = "<channel><item><title>Test</title></item></channel>";
-    var p = XmlParser.init(input);
-    p.skipPrologue(&err_writer);
-    p.navigateToRoot("channel", &err_writer);
-    try std.testing.expectEqualStrings("<item><title>Test</title></item></channel>", p.data[p.pos..]);
-}
-
-test "XmlParser.navigateToRoot: finds nested container as direct child" {
-    var err_buf: [256]u8 = undefined;
-    var err_writer: std.Io.Writer = .fixed(&err_buf);
-
-    const input = "<rss><meta><v>1</v></meta><channel><item><n>T</n></item></channel></rss>";
-    var p = XmlParser.init(input);
-    p.skipPrologue(&err_writer);
-    p.navigateToRoot("channel", &err_writer);
-    try std.testing.expectEqualStrings("<item><n>T</n></item></channel></rss>", p.data[p.pos..]);
-}
-
-test "XmlParser.navigateToRoot: handles text nodes between siblings" {
-    var err_buf: [256]u8 = undefined;
-    var err_writer: std.Io.Writer = .fixed(&err_buf);
-
-    const input = "<rss>some text<channel><item/></channel></rss>";
-    var p = XmlParser.init(input);
-    p.skipPrologue(&err_writer);
-    p.navigateToRoot("channel", &err_writer);
-    try std.testing.expectEqualStrings("<item/></channel></rss>", p.data[p.pos..]);
-}
-
-test "XmlParser.readContent: properly matched nested tags are accepted" {
+test "XmlParser: nested markup preserved" {
     const allocator = std.testing.allocator;
     var err_buf: [256]u8 = undefined;
     var err_writer: std.Io.Writer = .fixed(&err_buf);
 
-    // Deeply nested content with correctly matched tags — stack must track them all
     const input = "<r><row><col><a><b>text</b></a></col></row></r>";
-    var p = XmlParser.init(input);
-    p.skipPrologue(&err_writer);
-    const root = p.readRootOpen(&err_writer);
+    var p = XmlParser.init(std.testing.allocator, input, &err_writer);
+    defer p.deinit();
+    p.openContainer(null);
 
-    const cols = try p.nextRow(allocator, root, null, &err_writer);
+    const cols = try p.nextRow(null);
     try std.testing.expect(cols != null);
     defer {
         for (cols.?) |col| if (col.value) |v| allocator.free(v);
@@ -1131,6 +741,27 @@ test "XmlParser.readContent: properly matched nested tags are accepted" {
     try std.testing.expectEqualStrings("<a><b>text</b></a>", cols.?[0].value.?);
 }
 
+test "XmlParser: processing instruction preserved as raw markup" {
+    const allocator = std.testing.allocator;
+    var err_buf: [256]u8 = undefined;
+    var err_writer: std.Io.Writer = .fixed(&err_buf);
+
+    const input = "<r><row><c><?p a&amp;b?></c></row></r>";
+    var p = XmlParser.init(std.testing.allocator, input, &err_writer);
+    defer p.deinit();
+    p.openContainer(null);
+
+    const cols = try p.nextRow(null);
+    try std.testing.expect(cols != null);
+    defer {
+        for (cols.?) |col| if (col.value) |v| allocator.free(v);
+        allocator.free(cols.?);
+    }
+    try std.testing.expectEqual(@as(usize, 1), cols.?.len);
+    // A PI is markup, not text: its bytes must not be entity-decoded.
+    try std.testing.expectEqualStrings("<?p a&amp;b?>", cols.?[0].value.?);
+}
+
 test "XmlParser.nextRow: row_tag_filter skips non-matching elements" {
     const allocator = std.testing.allocator;
     var err_buf: [256]u8 = undefined;
@@ -1138,11 +769,11 @@ test "XmlParser.nextRow: row_tag_filter skips non-matching elements" {
 
     const input = "<root><meta><x>1</x></meta><item><name>Alice</name></item>" ++
         "<meta><x>2</x></meta><item><name>Bob</name></item></root>";
-    var p = XmlParser.init(input);
-    p.skipPrologue(&err_writer);
-    const root = p.readRootOpen(&err_writer);
+    var p = XmlParser.init(std.testing.allocator, input, &err_writer);
+    defer p.deinit();
+    p.openContainer(null);
 
-    const row1 = try p.nextRow(allocator, root, "item", &err_writer);
+    const row1 = try p.nextRow("item");
     try std.testing.expect(row1 != null);
     defer {
         for (row1.?) |col| if (col.value) |v| allocator.free(v);
@@ -1150,7 +781,7 @@ test "XmlParser.nextRow: row_tag_filter skips non-matching elements" {
     }
     try std.testing.expectEqualStrings("Alice", row1.?[0].value.?);
 
-    const row2 = try p.nextRow(allocator, root, "item", &err_writer);
+    const row2 = try p.nextRow("item");
     try std.testing.expect(row2 != null);
     defer {
         for (row2.?) |col| if (col.value) |v| allocator.free(v);
@@ -1158,6 +789,6 @@ test "XmlParser.nextRow: row_tag_filter skips non-matching elements" {
     }
     try std.testing.expectEqualStrings("Bob", row2.?[0].value.?);
 
-    const row3 = try p.nextRow(allocator, root, "item", &err_writer);
+    const row3 = try p.nextRow("item");
     try std.testing.expect(row3 == null);
 }
