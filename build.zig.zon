@@ -6,7 +6,8 @@
     .paths = .{"."},
     .dependencies = .{
         .zig_parquet = .{
-            .path = "lib/parquet",
+            .url = "https://github.com/akeating/zig-parquet/releases/download/v0.3.0/zig-parquet-v0.3.0.tar.gz",
+            .hash = "parquet-0.3.0-6cd4pMwBLwD-ObDtKbPq-XOAb8Wrls73qiF0AkpIitJt",
         },
     },
 }

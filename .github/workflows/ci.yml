@@ -115,11 +115,13 @@ jobs:
       - name: Unit tests
         run: zig build unit-test -Dbundle-sqlite=true
 
-      - name: Embedded Parquet compile check
+      - name: Parquet V2 boolean regression
         shell: bash
         run: |
-          cd lib/parquet
-          zig build check -Dcodecs=zig-only
+          bin=./zig-out/bin/sql-pipe
+          if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
+          result=$("$bin" --no-stdin tests/fixtures/bool_v2.parquet 'SELECT COUNT(*), SUM(active) FROM bool_v2')
+          [[ "${result%$'\r'}" == "16,8" ]]
 
       - name: Integration tests (build.zig)
         if: runner.os != 'Windows'
