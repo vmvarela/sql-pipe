@@ -14,8 +14,9 @@
             .hash = "parquet-0.3.0-6cd4pMwBLwD-ObDtKbPq-XOAb8Wrls73qiF0AkpIitJt",
         },
         .zio = .{
-            .url = "https://github.com/lalinsky/zio/archive/refs/tags/v0.20.1.tar.gz",
-            .hash = "zio-0.20.1-xHbVVI0wLwDgE2dXWDCWH0UfCQYEhnBYHs1Td12oAGeR",
+            // Temporary v0.20.1 ARM FPSCR backport (lalinsky/zio#1026).
+            .url = "https://github.com/vmvarela/zio/archive/c7ea30856fc4f54f91a60f3afcf47fd082dae742.tar.gz",
+            .hash = "zio-0.20.2-dev.1+vmvarela-xHbVVBo6LwBcrb4XmgIAV9kAPKo3TPoewl0NOm4UugnQ",
         },
         .kite = .{
             .url = "https://github.com/dacheng-zig/kite/archive/refs/tags/0.3.0.tar.gz",
