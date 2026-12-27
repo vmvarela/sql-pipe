@@ -1,7 +1,18 @@
 name: Zig dependency updates
 
 on:
+  schedule:
+    - cron: '17 6 * * 1'
   workflow_dispatch:
+    inputs:
+      create_pr:
+        description: Create or update the dependency PR if changes are found
+        type: boolean
+        default: false
+
+concurrency:
+  group: zig-deps-update
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -9,6 +20,8 @@ permissions:
 jobs:
   propose:
     runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.propose.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -18,7 +31,7 @@ jobs:
           version: 0.17.1
           use-cache: false
       - name: Test updater
-        run: python3 -B -m unittest discover -s tests -p test_zig_deps_update.py
+        run: python3 -B -m unittest discover -s tests -p 'test_zig_deps_*.py'
       - name: Prepare local update
         id: propose
         shell: bash
@@ -35,3 +48,25 @@ jobs:
         with:
           name: zig-deps-patch
           path: ${{ runner.temp }}/zig-deps.patch
+
+  publish:
+    needs: propose
+    if: needs.propose.outputs.changed == 'true' && github.repository == 'vmvarela/sql-pipe' && github.ref == 'refs/heads/master' && (github.event_name == 'schedule' || inputs.create_pr == true)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: zig-deps-patch
+          path: ${{ runner.temp }}
+      - name: Create or update dependency PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -B tools/zig-deps-pr.py "$RUNNER_TEMP/zig-deps.patch"
