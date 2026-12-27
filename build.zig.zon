@@ -6,12 +6,12 @@
     .paths = .{"."},
     .dependencies = .{
         .sqlite = .{
-            .url = "https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip",
-            .hash = "N-V-__8AABOipwB_ROwW0ffosJ3Cc7xoq4Vr6yMzlaQ57vCP",
+            .url = "https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip",
+            .hash = "N-V-__8AAPRWtQD9EgYrDke0CIdhKw8pWf9S_s3ljxZ_gzhD",
         },
         .libyaml = .{
-            .url = "https://github.com/yaml/libyaml/archive/refs/tags/0.2.5.tar.gz",
-            .hash = "N-V-__8AAFisCAAMQCHLFuzfjTcHCY_2lOFAyfksvXa7HzDL",
+            .url = "https://github.com/yaml/libyaml/releases/download/0.2.7/yaml-0.2.7.tar.gz",
+            .hash = "N-V-__8AANfgMABq4IKkqf7UwpgNZ6T6K75sPR8ZuzHZGlQB",
         },
         .zig_xml = .{
             .url = "https://github.com/ianprime0509/zig-xml/archive/62c72dd90e09e9ddca1ab8928f23a49955c20198.tar.gz",
