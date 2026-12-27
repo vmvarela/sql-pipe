@@ -6,6 +6,53 @@
 - **[zepp-weight](../tools/zepp-weight/)**: bash tool demonstrating `--url` with HTTP headers, `--json-path`, `json_extract()` and named parameters. Prints Zepp body measurements newest-first; includes a synthetic fixture and offline checks.
 - **[live-dashboard](../tools/live-dashboard/)**: bash tool that polls the USGS earthquake GeoJSON feed with `--url`/`--json-path` and writes a self-refreshing HTML table; includes a synthetic fixture, offline checks and a local-server demo.
 
+**Compare a release across GitHub, PyPI and a local CSV**
+
+Use a reusable source catalog to compare a pinned expected version with live public
+metadata from GitHub and PyPI. Save the expected version in `expected.csv`:
+
+```sh
+printf 'version\n0.31.0\n' > expected.csv
+```
+
+Save the following catalog as `sources.yaml`:
+
+```yaml
+expected:
+  location: expected.csv
+github:
+  location: https://api.github.com/repos/vmvarela/sql-pipe/releases/latest
+  format: json
+pypi:
+  location: https://pypi.org/pypi/vmvarela-sql-pipe/json
+  format: json
+```
+
+```sh
+sql-pipe --sources sources.yaml @expected @github @pypi --no-stdin --no-table -H \
+  "WITH versions AS (
+     SELECT expected.version AS expected,
+            ltrim(github.tag_name, 'v') AS github,
+            json_extract(pypi.info, '$.version') AS pypi
+     FROM expected CROSS JOIN github CROSS JOIN pypi
+   )
+   SELECT *, CASE WHEN expected = github AND expected = pypi
+                  THEN 'ok' ELSE 'mismatch' END AS status
+   FROM versions"
+```
+
+Example output (the live release versions may change):
+
+```csv
+expected,github,pypi,status
+0.31.0,0.31.0,0.31.0,ok
+```
+
+Each execution downloads both HTTP responses anew. A version mismatch is reported
+in the result; a failed HTTP request or malformed input exits nonzero without a result.
+Use an external client to handle pagination or authentication unsupported by sql-pipe,
+then pass its structured output through stdin.
+
 **Repository hotspots: which files change the most**
 
 `git log` already knows; SQL does the counting:
