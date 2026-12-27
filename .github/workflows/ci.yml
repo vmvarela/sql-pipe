@@ -7,8 +7,6 @@ on:
     branches: [master, main]
 
 env:
-  SQLITE_VERSION: "3490100"
-  SQLITE_YEAR: "2025"
   ZIG_VERSION: "0.17.1"
 
 jobs:
@@ -34,41 +32,6 @@ jobs:
           path: ${{ runner.os == 'Windows' && '~/AppData/Local/zig' || '~/.cache/zig' }}
           key: zig-cache-${{ matrix.os }}-${{ hashFiles('build.zig', 'build.zig.zon') }}
           restore-keys: zig-cache-${{ matrix.os }}-
-
-      - &download-sqlite
-        name: Download SQLite amalgamation
-        shell: bash
-        run: |
-          mkdir -p lib
-          curl -fsSL "https://www.sqlite.org/${{ env.SQLITE_YEAR }}/sqlite-amalgamation-${{ env.SQLITE_VERSION }}.zip" -o sqlite.zip
-          python3 -c "
-          import zipfile, os
-          os.makedirs('lib', exist_ok=True)
-          with zipfile.ZipFile('sqlite.zip') as z:
-              for f in z.namelist():
-                  if f.endswith(('sqlite3.c', 'sqlite3.h')):
-                      data = z.read(f)
-                      with open('lib/' + os.path.basename(f), 'wb') as out:
-                          out.write(data)
-          print('SQLite amalgamation ready')
-          "
-
-      - &download-libyaml
-        name: Download libyaml amalgamation
-        shell: bash
-        run: |
-          mkdir -p lib/yaml
-          curl -fsSL "https://github.com/yaml/libyaml/archive/refs/tags/0.2.5.tar.gz" -o /tmp/yaml-0.2.5.tar.gz
-          tar -xzf /tmp/yaml-0.2.5.tar.gz -C /tmp
-          cp /tmp/libyaml-0.2.5/include/yaml.h lib/yaml/yaml.h
-          cp /tmp/libyaml-0.2.5/src/yaml_private.h lib/yaml/yaml_private.h
-          cp /tmp/libyaml-0.2.5/src/api.c lib/yaml/api.c
-          cp /tmp/libyaml-0.2.5/src/parser.c lib/yaml/parser.c
-          cp /tmp/libyaml-0.2.5/src/scanner.c lib/yaml/scanner.c
-          cp /tmp/libyaml-0.2.5/src/reader.c lib/yaml/reader.c
-          cp /tmp/libyaml-0.2.5/src/writer.c lib/yaml/writer.c
-          cp /tmp/libyaml-0.2.5/src/loader.c lib/yaml/loader.c
-          echo "libyaml 0.2.5 ready"
 
       - name: Build
         run: zig build -Dbundle-sqlite=true -Doptimize=ReleaseSafe
@@ -197,8 +160,6 @@ jobs:
           version: ${{ env.ZIG_VERSION }}
           cache-key: checked-${{ matrix.target }}
           use-cache: ${{ matrix.target != 'arm-linux-musleabihf' }}
-      - *download-sqlite
-      - *download-libyaml
       - name: Build release binary
         shell: bash
         env:
