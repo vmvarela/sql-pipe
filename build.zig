@@ -29,6 +29,13 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
+    const core = b.addModule("sql_pipe", .{
+        .root_source_file = b.path("src/core.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+
     // Inject version string as a compile-time option accessible via @import("build_options")
     const build_options = b.addOptions();
     build_options.addOption([]const u8, "version", version);
@@ -43,7 +50,9 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    exe.root_module.addImport("c", translate_c.createModule());
+    const c_mod = translate_c.createModule();
+    exe.root_module.addImport("c", c_mod);
+    core.addImport("c", c_mod);
 
     // Translate yaml.h to Zig declarations, exposed as @import("yaml").
     // libyaml is always bundled (no --bundle-yaml option) — it's tiny and
@@ -85,18 +94,22 @@ pub fn build(b: *std.Build) void {
     kite_mod.addImport("zio", zio_mod);
     exe.root_module.addImport("zio", zio_mod);
     exe.root_module.addImport("kite", kite_mod);
+    core.addImport("zio", zio_mod);
+    core.addImport("kite", kite_mod);
 
     const zig_xml = b.dependency("zig_xml", .{ .target = target, .optimize = optimize });
     exe.root_module.addImport("zig_xml", zig_xml.module("xml"));
 
-    if (bundle_sqlite) {
-        exe.root_module.addIncludePath(sqlite.path(""));
-        exe.root_module.addCSourceFile(.{
-            .file = sqlite.path("sqlite3.c"),
-            .flags = &.{ "-DSQLITE_OMIT_LOAD_EXTENSION=1", "-DSQLITE_ENABLE_MATH_FUNCTIONS=1" },
-        });
-    } else {
-        exe.root_module.linkSystemLibrary("sqlite3", .{});
+    for ([_]*std.Build.Module{ exe.root_module, core }) |module| {
+        if (bundle_sqlite) {
+            module.addIncludePath(sqlite.path(""));
+            module.addCSourceFile(.{
+                .file = sqlite.path("sqlite3.c"),
+                .flags = &.{ "-DSQLITE_OMIT_LOAD_EXTENSION=1", "-DSQLITE_ENABLE_MATH_FUNCTIONS=1" },
+            });
+        } else {
+            module.linkSystemLibrary("sqlite3", .{});
+        }
     }
 
     // Bundle libyaml — only used for loading, so compile api.c, parser.c,
@@ -170,6 +183,31 @@ pub fn build(b: *std.Build) void {
     const unit_test_step = b.step("unit-test", "Run unit tests");
     unit_test_step.dependOn(&run_unit_tests.step);
     test_step.dependOn(unit_test_step);
+
+    const core_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/core.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "sql_pipe", .module = core }},
+    }) });
+    const run_core_tests = b.addRunArtifact(core_tests);
+    unit_test_step.dependOn(&run_core_tests.step);
+    b.step("core-test", "Test the reusable JSON query module").dependOn(&run_core_tests.step);
+
+    const core_example = b.addExecutable(.{
+        .name = "core-query",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/core-query/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "sql_pipe", .module = core }},
+        }),
+    });
+    const core_http = b.addSystemCommand(&.{ "bash", "tests/core-http.sh" });
+    core_http.addArtifactArg(http_server);
+    core_http.addArtifactArg(core_example);
+    core_http.step.dependOn(b.getInstallStep());
+    test_step.dependOn(&core_http.step);
 
     const csv_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/csv.zig"),

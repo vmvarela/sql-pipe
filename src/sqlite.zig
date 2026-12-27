@@ -83,9 +83,13 @@ pub fn literal(value: []const u8) Quoted {
     return .{ .value = value, .quote = '\'' };
 }
 
-pub fn fatal(comptime fmt: []const u8, writer: *std.Io.Writer, code: ExitCode, args: anytype) noreturn {
+pub fn reportError(comptime fmt: []const u8, writer: *std.Io.Writer, args: anytype) void {
     writer.print("error: " ++ fmt ++ "\n", args) catch |err| std.log.err("failed to write error: {}", .{err});
     writer.flush() catch |err| std.log.err("failed to flush: {}", .{err});
+}
+
+pub fn fatal(comptime fmt: []const u8, writer: *std.Io.Writer, code: ExitCode, args: anytype) noreturn {
+    reportError(fmt, writer, args);
     exitWithError(code);
 }
 
@@ -101,7 +105,7 @@ pub fn commitImport(db: *c.sqlite3, writer: *std.Io.Writer) void {
     pending_import = null;
 }
 
-fn exitWithError(code: ExitCode) noreturn {
+pub fn exitWithError(code: ExitCode) noreturn {
     if (pending_import) |db| _ = c.sqlite3_exec(db, "ROLLBACK", null, null, null);
     std.process.exit(@backingInt(code));
 }
@@ -163,18 +167,27 @@ pub fn prepareInsertStmt(
     n: usize,
     writer: *std.Io.Writer,
 ) *c.sqlite3_stmt {
+    return tryPrepareInsertStmt(allocator, db, table_name, n) catch |err| switch (err) {
+        error.OutOfMemory => fatal("out of memory", writer, .csv_error, .{}),
+        error.SqlFailed => fatal("{s}", writer, .sql_error, .{std.mem.span(c.sqlite3_errmsg(db))}),
+    };
+}
+
+pub fn tryPrepareInsertStmt(
+    allocator: std.mem.Allocator,
+    db: *c.sqlite3,
+    table_name: []const u8,
+    n: usize,
+) error{ OutOfMemory, SqlFailed }!*c.sqlite3_stmt {
     var sql: std.ArrayList(u8) = .empty;
     defer sql.deinit(allocator);
-
-    sql.print(allocator, "INSERT INTO {f} VALUES (", .{identifier(table_name)}) catch fatal("out of memory", writer, .csv_error, .{});
-    for (0..n) |i| {
-        sql.appendSlice(allocator, if (i == 0) "?" else ",?") catch fatal("out of memory", writer, .csv_error, .{});
-    }
-    sql.appendSlice(allocator, ")\x00") catch fatal("out of memory", writer, .csv_error, .{});
+    try sql.print(allocator, "INSERT INTO {f} VALUES (", .{identifier(table_name)});
+    for (0..n) |i| try sql.appendSlice(allocator, if (i == 0) "?" else ",?");
+    try sql.appendSlice(allocator, ")\x00");
 
     var stmt: ?*c.sqlite3_stmt = null;
     if (c.sqlite3_prepare_v2(db, sql.items.ptr, -1, &stmt, null) != c.SQLITE_OK)
-        fatal("{s}", writer, .sql_error, .{std.mem.span(c.sqlite3_errmsg(db))});
+        return error.SqlFailed;
     return stmt.?;
 }
 
@@ -207,9 +220,22 @@ pub fn createTable(
     types: ?[]const ColumnType,
     writer: *std.Io.Writer,
 ) void {
+    tryCreateTable(allocator, db, table_name, cols, types) catch |err| switch (err) {
+        error.OutOfMemory => fatal("out of memory", writer, .csv_error, .{}),
+        error.SqlFailed => fatal("{s}", writer, .sql_error, .{std.mem.span(c.sqlite3_errmsg(db))}),
+    };
+}
+
+pub fn tryCreateTable(
+    allocator: std.mem.Allocator,
+    db: *c.sqlite3,
+    table_name: []const u8,
+    cols: []const []const u8,
+    types: ?[]const ColumnType,
+) error{ OutOfMemory, SqlFailed }!void {
     var sql: std.ArrayList(u8) = .empty;
     defer sql.deinit(allocator);
-    sql.print(allocator, "CREATE TABLE {f} (", .{identifier(table_name)}) catch fatal("out of memory", writer, .csv_error, .{});
+    try sql.print(allocator, "CREATE TABLE {f} (", .{identifier(table_name)});
     for (cols, 0..) |name, i| {
         const kind = if (types) |t| t[i] else ColumnType.TEXT;
         const affinity = switch (kind) {
@@ -217,11 +243,20 @@ pub fn createTable(
             .REAL => "REAL",
             else => "TEXT",
         };
-        sql.print(allocator, "{s}{f} {s}", .{ if (i == 0) "" else ", ", identifier(name), affinity }) catch
-            fatal("out of memory", writer, .csv_error, .{});
+        try sql.print(allocator, "{s}{f} {s}", .{ if (i == 0) "" else ", ", identifier(name), affinity });
     }
-    sql.appendSlice(allocator, ")\x00") catch fatal("out of memory", writer, .csv_error, .{});
-    execSql(db, sql.items.ptr, writer);
+    try sql.appendSlice(allocator, ")\x00");
+    if (c.sqlite3_exec(db, sql.items.ptr, null, null, null) != c.SQLITE_OK)
+        return error.SqlFailed;
+}
+
+pub fn prepareQuery(allocator: std.mem.Allocator, db: *c.sqlite3, sql: []const u8) error{ OutOfMemory, PrepareQueryFailed }!?*c.sqlite3_stmt {
+    const query = try allocator.dupeSentinel(u8, sql, 0);
+    defer allocator.free(query);
+    var stmt: ?*c.sqlite3_stmt = null;
+    if (c.sqlite3_prepare_v2(db, query.ptr, -1, &stmt, null) != c.SQLITE_OK)
+        return error.PrepareQueryFailed;
+    return stmt;
 }
 
 /// Compute the Levenshtein edit distance between two strings.
