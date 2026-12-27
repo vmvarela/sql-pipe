@@ -200,15 +200,30 @@ pub fn commitTransaction(db: *c.sqlite3, writer: *std.Io.Writer) void {
 }
 
 pub fn openDb(disk: bool, save_path: ?[:0]const u8, writer: *std.Io.Writer) *c.sqlite3 {
+    return tryOpenDb(disk, save_path, writer) catch exitWithError(.sql_error);
+}
+
+pub fn tryOpenDb(disk: bool, save_path: ?[:0]const u8, writer: *std.Io.Writer) error{SqlFailed}!*c.sqlite3 {
     const filename: [:0]const u8 = save_path orelse if (disk) "" else ":memory:";
     var db: ?*c.sqlite3 = null;
+    errdefer _ = c.sqlite3_close(db);
     if (c.sqlite3_open(filename.ptr, &db) != c.SQLITE_OK) {
         const msg = std.mem.span(c.sqlite3_errmsg(db));
-        if (save_path) |path| fatal("failed to open database '{s}': {s}", writer, .sql_error, .{ path, msg });
-        if (disk) fatal("failed to open temporary database (is the temp directory writable?): {s}", writer, .sql_error, .{msg});
-        fatal("failed to open in-memory database", writer, .sql_error, .{});
+        if (save_path) |path| {
+            reportError("failed to open database '{s}': {s}", writer, .{ path, msg });
+        } else if (disk) {
+            reportError("failed to open temporary database (is the temp directory writable?): {s}", writer, .{msg});
+        } else {
+            reportError("failed to open in-memory database", writer, .{});
+        }
+        return error.SqlFailed;
     }
-    if (disk or save_path != null) execSql(db.?, "PRAGMA temp_store = FILE", writer);
+    if (disk or save_path != null) {
+        if (c.sqlite3_exec(db, "PRAGMA temp_store = FILE", null, null, null) != c.SQLITE_OK) {
+            reportError("{s}", writer, .{std.mem.span(c.sqlite3_errmsg(db))});
+            return error.SqlFailed;
+        }
+    }
     return db.?;
 }
 

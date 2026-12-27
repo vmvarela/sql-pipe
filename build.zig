@@ -195,18 +195,12 @@ pub fn build(b: *std.Build) void {
     unit_test_step.dependOn(&run_core_tests.step);
     b.step("core-test", "Test the reusable JSON query module").dependOn(&run_core_tests.step);
 
-    const core_example = b.addExecutable(.{
-        .name = "core-query",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("examples/core-query/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "sql_pipe", .module = core }},
-        }),
-    });
+    const core_example = b.addSystemCommand(&.{ b.graph.zig_exe, "build", b.fmt("-Doptimize={s}", .{@tagName(optimize)}) });
+    core_example.setCwd(b.path("examples/core-query"));
     const core_http = b.addSystemCommand(&.{ "bash", "tests/core-http.sh" });
     core_http.addArtifactArg(http_server);
-    core_http.addArtifactArg(core_example);
+    core_http.addArg("examples/core-query/zig-out/bin/core-query");
+    core_http.step.dependOn(&core_example.step);
     core_http.step.dependOn(b.getInstallStep());
     test_step.dependOn(&core_http.step);
 
