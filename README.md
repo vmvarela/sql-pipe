@@ -15,6 +15,8 @@ $ sql-pipe --url https://example.com/data.csv 'SELECT region, SUM(revenue) FROM 
 $ sql-pipe orders.csv 'SELECT * FROM orders WHERE amount > 100'
 ```
 
+![sql-pipe demo: joining two CSV files, counting errors in NDJSON logs, and profiling a CSV with --inspect stats](docs/demo.gif)
+
 ## Quick Start
 
 **macOS / Linux via Homebrew:**
@@ -59,12 +61,12 @@ sudo apt update && sudo apt install sql-pipe
 Or install a single release asset directly:
 
 ```sh
-VERSION=0.28.2
+VERSION=0.31.0
 wget "https://github.com/vmvarela/sql-pipe/releases/download/v${VERSION}/sql-pipe_${VERSION}_amd64.deb"
 sudo dpkg -i "sql-pipe_${VERSION}_amd64.deb"
 ```
 
-Replace `VERSION` with the release version (e.g. `0.28.2`) and `amd64` with your architecture (`arm64`, `armhf`, or `i386`).
+Replace `VERSION` with the release version (e.g. `0.31.0`) and `amd64` with your architecture (`arm64`, `armhf`, or `i386`).
 
 **Fedora / RHEL / openSUSE (RPM repository):**
 
@@ -77,11 +79,11 @@ sudo dnf install sql-pipe
 Or install a single release asset directly:
 
 ```sh
-VERSION=0.28.2
+VERSION=0.31.0
 sudo rpm -i "https://github.com/vmvarela/sql-pipe/releases/download/v${VERSION}/sql-pipe-${VERSION}-1.x86_64.rpm"
 ```
 
-Replace `VERSION` with the release version (e.g. `0.28.2`) and `x86_64` with `aarch64` for ARM64.
+Replace `VERSION` with the release version (e.g. `0.31.0`) and `x86_64` with `aarch64` for ARM64.
 
 **Alpine Linux (APK repository):**
 
@@ -115,7 +117,7 @@ nix profile install github:vmvarela/nix-packages#sql-pipe
 nix-env -if https://github.com/vmvarela/nix-packages/archive/main.tar.gz
 ```
 
-**Windows (WinGet):**
+**Windows (WinGet, pending review in winget-pkgs):**
 
 ```powershell
 winget install vmvarela.sql-pipe
@@ -442,7 +444,7 @@ diff <(sql-pipe --schema v1.csv) <(sql-pipe --schema v2.csv)
 
 | Flag | Description |
 |------|-------------|
-| `-d`, `--delimiter <char>` | Input field delimiter (single character, default `,`) |
+| `-d`, `--delimiter <string>` | Input field delimiter (1-8 characters, default `,`) |
 | `--tsv` | Alias for `--delimiter '\t'` |
 | `-I`, `--input-format <fmt>` | Input format: `csv` (default), `tsv`, `json`, `ndjson`, `yaml`, `xml`, `parquet`. Overrides file extension auto-detection. Both `.yaml` and `.yml` file extensions auto-detect to `yaml`. |
 | `-O`, `--output-format <fmt>` | Output format: `csv` (default), `tsv`, `json`, `ndjson`, `xml`, `markdown` (alias: `md`), `html`, `sql` |
@@ -452,6 +454,7 @@ diff <(sql-pipe --schema v1.csv) <(sql-pipe --schema v2.csv)
 | `--json` | Alias for `--output-format json` (mutually exclusive with `-H`) |
 | `--max-rows <n>` | Stop if more than `n` data rows are read (exit 1) |
 | `-u`, `--url <url>` | Fetch HTTP/HTTPS input as `url0`, `url1`, etc. Use `NAME=URL` for an explicit table name. |
+| `--sources <file>` | Load named sources from a local YAML catalog; reference entries as `@name` |
 | `--json-path <path>` | Select a JSON array by dot-separated keys, e.g. `data.items`. Before the first `--url`, set the default for JSON files, stdin and URLs. After a URL, override only that URL’s path. |
 | `--http-header <header>` | Request header for the preceding `--url`, in `Key: Value` or `@PATH` form (one header per line, up to 64 KiB per file). Repeat to combine both forms. Requests with headers do not follow redirects; headerless requests follow up to five. |
 | `--max-body-size <bytes>` | Maximum `--url` response body size (default: `104857600`, 100MB). |
@@ -514,7 +517,7 @@ The counter is suppressed in pipes and scripts (zero overhead when stderr is not
 |------|----------|
 | `0` | Success |
 | `1` | Usage error (missing query, bad arguments) |
-| `2` | CSV parse error (with 1-based row number) |
+| `2` | Input parse error (with 1-based row number where applicable) |
 | `3` | SQL error (with sqlite3 error message, available columns, and a "did you mean?" hint when applicable) |
 
 All error messages are prefixed with `error:` and written to stderr.
