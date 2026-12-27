@@ -1,0 +1,76 @@
+name: One-off core performance comparison
+on:
+  push:
+    branches: [experiment/core-325-performance]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.17.1
+      - name: Build exact before and after
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/zig-perf-cache"
+          export BENCH_DIR="$RUNNER_TEMP/core325"
+          mkdir -p "$BENCH_DIR"/{before,after}
+          git archive 4ae2a24d0263e095b1a63f2c725c6b1178776b81 | tar -x -C "$BENCH_DIR/before"
+          git archive ec00a1e41f013d3a87c2851c03122d32464a2101 | tar -x -C "$BENCH_DIR/after"
+          zig version
+          for revision in before after; do
+            (cd "$BENCH_DIR/$revision" && zig build -Dbundle-sqlite=true -Doptimize=ReleaseSafe -j2)
+          done
+          echo "BENCH_DIR=$BENCH_DIR" >> "$GITHUB_ENV"
+      - name: Compare 200000 synthetic input rows
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, statistics, subprocess, time
+          root = pathlib.Path(os.environ["BENCH_DIR"])
+          n = 200000
+          csv = root / "data.csv"
+          js = root / "data.json"
+          with csv.open("w") as f:
+              f.write("id,name,age\n")
+              for i in range(n):
+                  f.write(f"{i},user{i},{i%90}\n")
+          with js.open("w") as f:
+              json.dump([dict(id=i, name=f"user{i}", age=i%90) for i in range(n)], f, separators=(",", ":"))
+          binaries = {k: root / k / "zig-out/bin/sql-pipe" for k in ("before", "after")}
+          result = {}
+          tests = [("JSON aggregate", js, "SELECT COUNT(*), SUM(CAST(age AS INTEGER)) FROM data"),
+                   ("JSON streamed output", js, "SELECT id,name,age FROM data"),
+                   ("CSV aggregate", csv, "SELECT COUNT(*), SUM(CAST(age AS INTEGER)) FROM data")]
+          for name, source, query in tests:
+              perf = {k: [] for k in binaries}
+              rss = {k: [] for k in binaries}
+              digests = set()
+              for round in range(7):
+                  for key in (list(binaries) if round % 2 == 0 else list(reversed(binaries))):
+                      out = root / f"{key}.out"
+                      with out.open("wb") as f:
+                          start = time.perf_counter()
+                          proc = subprocess.Popen([str(binaries[key]), "--no-stdin", "--no-table", str(source), query], stdout=f, stderr=subprocess.DEVNULL)
+                          _, status, usage = os.wait4(proc.pid, 0)
+                          proc.returncode = os.waitstatus_to_exitcode(status)
+                          elapsed = time.perf_counter() - start
+                          assert proc.returncode == 0
+                      digests.add(hashlib.sha256(out.read_bytes()).hexdigest())
+                      if round:
+                          perf[key].append(elapsed)
+                          rss[key].append(usage.ru_maxrss)
+              assert len(digests) == 1, (name, digests)
+              result[name] = {"seconds_median": {k: statistics.median(v) for k,v in perf.items()},
+                              "rss_KiB_median": {k: statistics.median(v) for k,v in rss.items()},
+                              "seconds_samples": perf, "identical_output": True}
+          print("CORE325_BENCHMARK=" + json.dumps(result))
+          PY
