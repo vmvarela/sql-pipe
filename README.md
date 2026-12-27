@@ -64,12 +64,12 @@ Dots in source names become underscores in SQL table names.
 Only requested entries are loaded; other file arguments continue to work as before.
 References are resolved only when `--sources` is supplied (use `./@filename` for a literal file).
 Quote references in PowerShell, e.g. `'@github.release'`.
-This initial catalog is local and read-only; pagination and persistent caching are not part of it.
+The catalog is local and read-only. Requested HTTP sources use the same single-response behavior as `--url`; there is no automatic pagination or persistent cache.
 If input loading fails, an existing output file is not truncated and imports into a saved database are rolled back.
 
 ### URL input
 
-Each `--url` creates a table named by its position, starting with `url0`. Use `NAME=URL` to choose a name. The format override `-I` and repeated `--http-header` options apply to the preceding URL. The default response limit is 100 MiB per URL. Each HTTP source has a 30-second whole-request timeout, including redirects. The conventional proxy environment variables are honored (`http_proxy`/`HTTP_PROXY`, `https_proxy`/`HTTPS_PROXY`, `all_proxy`/`ALL_PROXY`, with `no_proxy`/`NO_PROXY` bypass rules) for `http://` and `https://` proxies only; SOCKS proxies are rejected. HTTPS is tunneled with `CONNECT`, so TLS stays end-to-end with the origin. Redirects are followed only without custom headers, never downgrade `https://` to `http://`, and never hop from a public origin into loopback, private, or link-local address space. `Accept-Encoding` is negotiated by the client (gzip/deflate decompression is transparent), and framing headers such as `Content-Length` cannot be set with `--http-header`.
+Each `--url` loads one HTTP response (after any permitted redirects) and creates a table named by its position, starting with `url0`. No automatic pagination is performed. For other pagination schemes or authentication flows, use an existing API client (e.g. Restish or `gh`) and pipe its JSON or NDJSON output to sql-pipe. Use `NAME=URL` to choose a name. The format override `-I` and repeated `--http-header` options apply to the preceding URL. The default response limit is 100 MiB per URL. Each HTTP source has a 30-second whole-request timeout, including redirects. The conventional proxy environment variables are honored (`http_proxy`/`HTTP_PROXY`, `https_proxy`/`HTTPS_PROXY`, `all_proxy`/`ALL_PROXY`, with `no_proxy`/`NO_PROXY` bypass rules) for `http://` and `https://` proxies only; SOCKS proxies are rejected. HTTPS is tunneled with `CONNECT`, so TLS stays end-to-end with the origin. Redirects are followed only without custom headers, never downgrade `https://` to `http://`, and never hop from a public origin into loopback, private, or link-local address space. `Accept-Encoding` is negotiated by the client (gzip/deflate decompression is transparent), and framing headers such as `Content-Length` cannot be set with `--http-header`.
 
 ```sh
 $ sql-pipe --url 'https://example.com/orders.csv?page=2' 'SELECT * FROM url0'
@@ -96,7 +96,7 @@ $ sql-pipe --url users=https://example.com/users -I json --json-path data.users 
 
 ### Stdin input (table `t`)
 
-When reading from stdin, data is loaded into a table called `t`:
+Stdin alone creates a table called `t`; when combined with files or URLs, it creates `stdin`:
 
 ```sh
 $ printf 'name,age\nAlice,30\nBob,25\nCarol,35' | sql-pipe 'SELECT * FROM t'
@@ -346,7 +346,7 @@ diff <(sql-pipe --inspect schema < v1.csv) <(sql-pipe --inspect schema < v2.csv)
 | `--sources <file>` | Load named sources from a local YAML catalog; reference entries as `@name` |
 | `--json-path <path>` | Select a JSON array by dot-separated keys, e.g. `data.items`. Before the first `--url`, set the default for JSON files, stdin and URLs. After a URL, override only that URL’s path. |
 | `--http-header <header>` | Request header for the preceding `--url`, in `Key: Value` or `@PATH` form (one header per line, up to 64 KiB per file). Repeat to combine both forms. Requests with headers do not follow redirects; headerless requests follow up to five. |
-| `--max-body-size <bytes>` | Maximum `--url` response body size (default: `104857600`, 100MB). |
+| `--max-body-size <bytes>` | Maximum `--url` response body size (default: `104857600` bytes per URL, 100 MiB). |
 | `--columns`, `--validate`, `--sample [<n>]`, `--stats`, `--profile`, `--schema` | Deprecated aliases for the corresponding `--inspect` modes (`--profile` → `--inspect stats`). |
 | `--inspect <mode>` | Inspect input data without running a query. `<mode>` is one of: `columns` (list column names, one per line; with `-v` shows inferred types), `validate` (parse entire input, print summary: `OK: <n> rows, <m> columns`; exit 0 on success, 2 on parse error), `sample` [`<n>`] (print schema comment block and first `<n>` rows as CSV, default 10; `<n>` must be a positive integer placed directly after the mode — to sample a file whose name is a number, use `./N` or put it after `--`), `stats` (per-column statistics: type, non-null count, min, max, mean), `schema` (print inferred CREATE TABLE DDL). Mutually exclusive with a query argument, `--output`, `--explain`, and other inspect modes. Compatible with `--delimiter`, `--tsv`, `--no-type-inference`, `-I`/`--input-format` (csv, tsv, json, ndjson, yaml, xml, parquet). The `sample` mode implies `--header`. The `sample` and `stats` modes are mutually exclusive with `--json` output. |
 | `-S`, `--save <file>` | Use `<file>` as the SQLite database instead of an in-memory database. The file persists after sql-pipe exits and can be queried with `sqlite3`. Implies disk-backed behavior; cannot be combined with `--disk` or `--inspect` or `--explain`. |
@@ -400,7 +400,7 @@ The counter is suppressed in pipes and scripts (zero overhead when stderr is not
 | Code | Meaning |
 |------|----------|
 | `0` | Success |
-| `1` | Usage error (missing query, bad arguments) |
+| `1` | Usage, network or HTTP error |
 | `2` | Input parse error (with 1-based row number where applicable) |
 | `3` | SQL error (with sqlite3 error message, available columns, and a "did you mean?" hint when applicable) |
 
