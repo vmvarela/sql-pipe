@@ -15,6 +15,8 @@ pub const Options = struct {
     json_path: ?[]const u8 = null,
     max_rows: ?usize = null,
     max_body_size: usize = 100 * 1024 * 1024,
+    max_result_rows: usize = 100_000,
+    max_result_bytes: usize = 100 * 1024 * 1024,
     headers: []const []const u8 = &.{},
 };
 
@@ -61,7 +63,13 @@ pub fn queryJson(allocator: std.mem.Allocator, io: std.Io, source: Source, sql: 
     var diagnostics = std.Io.Writer.Discarding.init(&.{});
     _ = try json.tryLoadJson(allocator, input, db.?, options.table, options.max_rows, options.json_path, &diagnostics.writer);
 
-    const stmt = (try sqlite.prepareQuery(allocator, db.?, sql)) orelse return error.EmptyQuery;
+    if (c.sqlite3_set_authorizer(db, authorize, null) != c.SQLITE_OK) return error.SqlFailed;
+    const prepared = sqlite.prepareQuery(allocator, db.?, sql, true) catch |err| {
+        if (err == error.PrepareQueryFailed and c.sqlite3_errcode(db) == c.SQLITE_AUTH)
+            return error.ReadOnlyQueryRequired;
+        return err;
+    };
+    const stmt = prepared orelse return error.EmptyQuery;
     defer _ = c.sqlite3_finalize(stmt);
     if (c.sqlite3_stmt_readonly(stmt) == 0) return error.ReadOnlyQueryRequired;
     const count: usize = @intCast(c.sqlite3_column_count(stmt));
@@ -73,15 +81,22 @@ pub fn queryJson(allocator: std.mem.Allocator, io: std.Io, source: Source, sql: 
     };
     errdefer result.deinit();
     const a = result.arena.allocator();
+    var remaining = options.max_result_bytes;
+    try charge(&remaining, count * @sizeOf([]const u8));
     const columns = try a.alloc([]const u8, count);
-    for (columns, 0..) |*column, i|
-        column.* = try a.dupe(u8, sqlite.columnName(stmt, @intCast(i)) orelse return error.SqlFailed);
+    for (columns, 0..) |*column, i| {
+        const name = sqlite.columnName(stmt, @intCast(i)) orelse return error.SqlFailed;
+        try charge(&remaining, name.len);
+        column.* = try a.dupe(u8, name);
+    }
 
     var rows: std.ArrayList([]const Cell) = .empty;
     while (true) switch (c.sqlite3_step(stmt)) {
         c.SQLITE_ROW => {
+            if (rows.items.len >= options.max_result_rows) return error.ResultLimitExceeded;
+            try charge(&remaining, count * @sizeOf(Cell) + @sizeOf([]const Cell));
             const row = try a.alloc(Cell, count);
-            for (row, 0..) |*cell, i| cell.* = try readCell(a, stmt, @intCast(i));
+            for (row, 0..) |*cell, i| cell.* = try readCell(a, stmt, @intCast(i), &remaining);
             try rows.append(a, row);
         },
         c.SQLITE_DONE => break,
@@ -92,7 +107,19 @@ pub fn queryJson(allocator: std.mem.Allocator, io: std.Io, source: Source, sql: 
     return result;
 }
 
-fn readCell(a: std.mem.Allocator, stmt: *c.sqlite3_stmt, index: c_int) !Cell {
+fn authorize(_: ?*anyopaque, action: c_int, _: [*c]const u8, _: [*c]const u8, _: [*c]const u8, _: [*c]const u8) callconv(.c) c_int {
+    return switch (action) {
+        c.SQLITE_SELECT, c.SQLITE_READ, c.SQLITE_FUNCTION, c.SQLITE_RECURSIVE => c.SQLITE_OK,
+        else => c.SQLITE_DENY,
+    };
+}
+
+fn charge(remaining: *usize, bytes: usize) error{ResultLimitExceeded}!void {
+    if (bytes > remaining.*) return error.ResultLimitExceeded;
+    remaining.* -= bytes;
+}
+
+fn readCell(a: std.mem.Allocator, stmt: *c.sqlite3_stmt, index: c_int, remaining: *usize) !Cell {
     return switch (c.sqlite3_column_type(stmt, index)) {
         c.SQLITE_NULL => .null,
         c.SQLITE_INTEGER => .{ .integer = c.sqlite3_column_int64(stmt, index) },
@@ -101,6 +128,7 @@ fn readCell(a: std.mem.Allocator, stmt: *c.sqlite3_stmt, index: c_int) !Cell {
             const ptr = c.sqlite3_column_text(stmt, index);
             const len: usize = @intCast(c.sqlite3_column_bytes(stmt, index));
             if (ptr == null) return error.OutOfMemory;
+            try charge(remaining, len);
             break :blk .{ .text = try a.dupe(u8, ptr[0..len]) };
         },
         c.SQLITE_BLOB => blk: {
@@ -109,6 +137,7 @@ fn readCell(a: std.mem.Allocator, stmt: *c.sqlite3_stmt, index: c_int) !Cell {
             if (len == 0) break :blk .{ .blob = &.{} };
             if (ptr == null) return error.OutOfMemory;
             const bytes: [*]const u8 = @ptrCast(ptr);
+            try charge(remaining, len);
             break :blk .{ .blob = try a.dupe(u8, bytes[0..len]) };
         },
         else => unreachable,

@@ -40,6 +40,7 @@ pub fn build(b: *std.Build) void {
     const build_options = b.addOptions();
     build_options.addOption([]const u8, "version", version);
     exe.root_module.addOptions("build_options", build_options);
+    core.addOptions("build_options", build_options);
 
     // Translate sqlite3.h to Zig declarations, exposed as @import("c").
     // Always use the pinned sqlite3.h for stable type declarations regardless of

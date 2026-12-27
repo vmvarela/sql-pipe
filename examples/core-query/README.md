@@ -17,5 +17,8 @@ one read-only SQL query and a fresh in-memory SQLite database. JSON loader
 behavior (including first-object columns and TEXT affinity) matches the CLI.
 Results contain column names and typed SQLite cells; `Result.deinit()`
 releases all result-owned memory. Errors are returned, never process exits.
-A consumer should set suitable input and row limits for its workload.
+The default materialized result is limited to 100,000 rows and a 100 MiB
+logical result budget. Adjust these and the input limit for the workload.
+Queries must be trusted; the limits do not bound SQLite execution time or
+all intermediate allocations.
 This is a proof of concept, not a stable library API.

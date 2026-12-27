@@ -49,7 +49,7 @@ pub fn explain(self: Query, sql: []const u8, params: []const args.SqlParam, main
 }
 
 pub fn execute(self: Query, sql: []const u8, params: []const args.SqlParam) !void {
-    const stmt = try sqlite.prepareQuery(self.allocator, self.db, sql);
+    const stmt = try sqlite.prepareQuery(self.allocator, self.db, sql, false);
     defer _ = c.sqlite3_finalize(stmt);
     sqlite.bindParams(self.allocator, self.db, self.err, stmt, params);
     if (stmt == null and self.aligned()) return;

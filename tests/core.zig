@@ -35,9 +35,14 @@ test "invalid input, row limit, SQL failures and recovery" {
     try std.testing.expectError(error.InputTooLarge, sql.queryJson(a, io, input, "SELECT 1", .{ .max_body_size = 1 }));
     try std.testing.expectError(error.PrepareQueryFailed, sql.queryJson(a, io, input, "SELECT missing FROM t", .{}));
     try std.testing.expectError(error.ReadOnlyQueryRequired, sql.queryJson(a, io, input, "DELETE FROM t", .{}));
+    try std.testing.expectError(error.ReadOnlyQueryRequired, sql.queryJson(a, io, input, "ATTACH DATABASE ':memory:' AS other", .{}));
+    try std.testing.expectError(error.ReadOnlyQueryRequired, sql.queryJson(a, io, input, "PRAGMA temp_store=FILE", .{}));
+    try std.testing.expectError(error.MultipleStatements, sql.queryJson(a, io, input, "SELECT 1; SELECT 2", .{}));
+    try std.testing.expectError(error.ResultLimitExceeded, sql.queryJson(a, io, input, "SELECT * FROM t", .{ .max_result_rows = 1 }));
+    try std.testing.expectError(error.ResultLimitExceeded, sql.queryJson(a, io, input, "SELECT printf('%01000d',1)", .{ .max_result_bytes = 128 }));
     try std.testing.expectError(error.InvalidArgument, sql.queryJson(a, io, input, "SELECT 1\x00", .{}));
     try std.testing.expectError(error.StepFailed, sql.queryJson(a, io, input, "SELECT CASE WHEN id = '1' THEN 1 ELSE abs(-9223372036854775808) END FROM t", .{}));
-    var result = try sql.queryJson(a, io, input, "SELECT COUNT(*) FROM t", .{});
+    var result = try sql.queryJson(a, io, input, "SELECT COUNT(*) FROM t; -- trailing comment", .{});
     defer result.deinit();
     try std.testing.expectEqual(@as(i64, 2), result.rows[0][0].integer);
 }

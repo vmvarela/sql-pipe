@@ -250,12 +250,20 @@ pub fn tryCreateTable(
         return error.SqlFailed;
 }
 
-pub fn prepareQuery(allocator: std.mem.Allocator, db: *c.sqlite3, sql: []const u8) error{ OutOfMemory, PrepareQueryFailed }!?*c.sqlite3_stmt {
+pub fn prepareQuery(allocator: std.mem.Allocator, db: *c.sqlite3, sql: []const u8, single: bool) error{ OutOfMemory, PrepareQueryFailed, MultipleStatements }!?*c.sqlite3_stmt {
     const query = try allocator.dupeSentinel(u8, sql, 0);
     defer allocator.free(query);
     var stmt: ?*c.sqlite3_stmt = null;
-    if (c.sqlite3_prepare_v2(db, query.ptr, -1, &stmt, null) != c.SQLITE_OK)
+    var tail: [*c]const u8 = null;
+    if (c.sqlite3_prepare_v2(db, query.ptr, -1, &stmt, &tail) != c.SQLITE_OK)
         return error.PrepareQueryFailed;
+    errdefer _ = c.sqlite3_finalize(stmt);
+    if (single and tail != null and tail[0] != 0) {
+        var extra: ?*c.sqlite3_stmt = null;
+        defer _ = c.sqlite3_finalize(extra);
+        if (c.sqlite3_prepare_v2(db, tail, -1, &extra, null) != c.SQLITE_OK or extra != null)
+            return error.MultipleStatements;
+    }
     return stmt;
 }
 
