@@ -185,7 +185,7 @@ Column names with spaces work — quote them in SQL:
 $ cat report.csv | sql-pipe 'SELECT "first name", "last name" FROM t WHERE "dept id" = "42"'
 ```
 
-Use a custom input delimiter with `-d` / `--delimiter` (1–8 characters), or `--tsv` for tab-separated files:
+Use a custom input delimiter with `-d` / `--delimiter` (1–8 bytes), or `--tsv` for tab-separated files:
 
 ```sh
 $ cat data.psv | sql-pipe -d '|' 'SELECT * FROM t'
@@ -333,7 +333,7 @@ diff <(sql-pipe --inspect schema < v1.csv) <(sql-pipe --inspect schema < v2.csv)
 
 | Flag | Description |
 |------|-------------|
-| `-d`, `--delimiter <string>` | Input field delimiter (1-8 characters, default `,`) |
+| `-d`, `--delimiter <string>` | Input field delimiter (1-8 bytes, default `,`) |
 | `--tsv` | Alias for `--delimiter '\t'` |
 | `-I`, `--input-format <fmt>` | Input format: `csv` (default), `tsv`, `json`, `ndjson`, `yaml`, `xml`, `parquet`. Overrides file extension auto-detection. Both `.yaml` and `.yml` file extensions auto-detect to `yaml`. |
 | `-O`, `--output-format <fmt>` | Output format: `csv` (default), `tsv`, `json`, `ndjson`, `xml`, `markdown` (alias: `md`), `html`, `sql` |
