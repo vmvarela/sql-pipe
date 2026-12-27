@@ -48,8 +48,9 @@ pub fn build(b: *std.Build) void {
     // Translate yaml.h to Zig declarations, exposed as @import("yaml").
     // libyaml is always bundled (no --bundle-yaml option) — it's tiny and
     // not always available as a system library.
+    const libyaml = b.dependency("libyaml", .{});
     const translate_yaml = b.addTranslateC(.{
-        .root_source_file = b.path("lib/yaml/yaml_translate.h"),
+        .root_source_file = libyaml.path("include/yaml.h"),
         .target = target,
         .optimize = optimize,
     });
@@ -101,14 +102,13 @@ pub fn build(b: *std.Build) void {
     // Bundle libyaml — only used for loading, so compile api.c, parser.c,
     // scanner.c, reader.c, writer.c, loader.c. Skip dumper.c, emitter.c
     // (we don't emit YAML).
-    const libyaml = b.dependency("libyaml", .{});
     exe.root_module.addIncludePath(libyaml.path("include"));
 
     exe.root_module.addCSourceFile(.{ .file = libyaml.path("src/api.c"), .flags = &.{
         "-DYAML_VERSION_MAJOR=0",
         "-DYAML_VERSION_MINOR=2",
-        "-DYAML_VERSION_PATCH=5",
-        "-DYAML_VERSION_STRING=\"0.2.5\"",
+        "-DYAML_VERSION_PATCH=7",
+        "-DYAML_VERSION_STRING=\"0.2.7\"",
     } });
 
     exe.root_module.addCSourceFiles(.{
