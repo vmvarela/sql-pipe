@@ -42,12 +42,15 @@ def manifest_shape(text):
 def identity(url):
     if match := UPDATER["SQLITE"].fullmatch(url):
         n = int(match[1])
-        return ("sqlite.org", (n // 1000000, n // 10000 % 100, n // 100 % 100))
+        if n % 100:
+            raise ValueError(f"not a stable SQLite amalgamation: {url}")
+        return ("sqlite.org", (n // 1000000, n // 10000 % 100, n // 100 % 100), None)
     match = UPDATER["GITHUB"].fullmatch(url) or UPDATER["GIT"].fullmatch(url)
     if not match:
         raise ValueError(f"unsupported update source: {url}")
     groups = match.groupdict()
-    return (groups["repo"], UPDATER["version"](groups.get("tag") or groups.get("release")))
+    tag = groups.get("tag") or groups.get("release")
+    return (groups["repo"], UPDATER["version"](tag), tag)
 
 
 def validate_changes(before, after):
@@ -60,10 +63,12 @@ def validate_changes(before, after):
         previous = old[m["name"]]
         if (previous["url"], previous["hash"]) == (m["url"], m["hash"]):
             continue
-        old_source, old_version = identity(previous["url"])
-        new_source, new_version = identity(m["url"])
+        old_source, old_version, _ = identity(previous["url"])
+        new_source, new_version, new_tag = identity(m["url"])
         if old_source != new_source or new_version <= old_version:
             raise ValueError(f"not a newer version from the same source: {m['name']}")
+        if new_tag is not None and UPDATER["github_update_url"](previous["url"], new_tag) != m["url"]:
+            raise ValueError(f"unexpected archive or source format: {m['name']}")
         if not re.fullmatch(r"[A-Za-z0-9._+-]{44,}", m["hash"]) or previous["hash"] == m["hash"]:
             raise ValueError(f"missing new package hash: {m['name']}")
         if m["name"] == "libyaml":
@@ -135,9 +140,23 @@ def signed_commit(repo, head, files):
     return commit["oid"]
 
 
-def summary_block(repo, summary):
+def summary_block(repo, summary, head):
     run_url = f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-    return f"{START}\nDependency update prepared by [workflow run]({run_url}).\n\n{summary}\n\nReview the changes and approve CI before merging.\n{END}"
+    return (
+        f"{START}\nDependency update prepared by [workflow run]({run_url}).\n\n"
+        f"{summary}\n\nCommit: `{head}`.\n\nReview the changes and approve CI before merging.\n{END}"
+    )
+
+
+def replace_summary(previous, block):
+    if previous.count(START) != 1 or previous.count(END) != 1 or previous.index(START) > previous.index(END):
+        raise ValueError("the existing PR summary was edited; review before updating")
+    start, end = previous.index(START), previous.index(END) + len(END)
+    # Ignore only the run link when the summary and exact commit are already current.
+    run_link = r"/actions/runs/\d+\)"
+    if re.sub(run_link, "/actions/runs/RUN)", previous[start:end], count=1) == re.sub(run_link, "/actions/runs/RUN)", block, count=1):
+        return previous
+    return previous[:start] + block + previous[end:]
 
 
 def publish(repo, base, files, summary):
@@ -158,8 +177,9 @@ def publish(repo, base, files, summary):
     elif head != base:
         comparison = api(f"{path}/compare/{base}...{head}")
         if comparison["status"] == "behind":
-            if not pulls:
-                raise ValueError("existing update branch is not known to be bot-owned")
+            # A reserved branch with no unique commits can be recovered after an interrupted run.
+            if comparison["ahead_by"] != 0:
+                raise ValueError("update branch has unique commits")
             api(f"{path}/git/refs/heads/{BRANCH}", "PATCH", {"sha": base, "force": False})
             head = base
         else:
@@ -169,20 +189,23 @@ def publish(repo, base, files, summary):
     changes = {p: text for p, text in files.items() if current_file(repo, head, p) != text}
     if ref(repo, BASE) != base:
         raise ValueError("master moved; rerun against the new head")
-    body = summary_block(repo, summary)
-    if opened and changes:
-        previous = opened[0]["body"] or ""
-        if previous.count(START) != 1 or previous.count(END) != 1 or previous.index(START) > previous.index(END):
-            raise ValueError("the existing PR summary was edited; review before updating")
-        body = previous[:previous.index(START)] + body + previous[previous.index(END) + len(END):]
+    if opened:
+        replace_summary(opened[0]["body"] or "", summary_block(repo, summary, head))
     if changes:
         head = signed_commit(repo, head, changes)
     if ref(repo, BRANCH) != head:
         raise ValueError("dependency branch moved; retry")
+    body = summary_block(repo, summary, head)
     if opened:
-        if changes:
-            api(f"{path}/pulls/{opened[0]['number']}", "PATCH", {"body": body})
-        print(f"Existing dependency PR: {opened[0]['html_url']}")
+        endpoint = f"{path}/pulls/{opened[0]['number']}"
+        current = api(endpoint)
+        if current["state"] != "open" or current["user"]["login"] != BOT or current["head"]["sha"] != head:
+            raise ValueError("PR changed; review before updating")
+        previous = current["body"] or ""
+        body = replace_summary(previous, body)
+        if body != previous:
+            api(endpoint, "PATCH", {"body": body})
+        print(f"Existing dependency PR: {current['html_url']}")
         return
     pull = api(f"{path}/pulls", "POST", {
         "title": "Update Zig dependencies", "head": BRANCH, "base": BASE, "body": body,
