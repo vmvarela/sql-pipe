@@ -4,15 +4,17 @@
 [![Release](https://img.shields.io/github/v/release/vmvarela/sql-pipe)](https://github.com/vmvarela/sql-pipe/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-`sql-pipe` reads CSV, JSON, NDJSON, YAML, XML, or Parquet from stdin or file arguments, loads it into an in-memory SQLite database, runs a SQL query, and prints the results. No server, no schema files, no setup. Use `--save` to persist the database to a file for later reuse.
+`sql-pipe` reads CSV, JSON, NDJSON, YAML, XML, or Parquet from stdin, files or HTTP URLs, loads it into an in-memory SQLite database, runs a SQL query, and prints the results. No server, no schema files, no setup. Use `--save` to persist the database to a file for later reuse.
 
 It exists because `awk` is cryptic, spinning up a Python interpreter for a one-liner feels wrong, and `sqlite3 :memory:` takes four commands before you can query anything. If you know SQL and work with CSV in the terminal, this is the tool you've been reaching for.
 
 ```sh
-$ sql-pipe --url https://example.com/data.csv 'SELECT region, SUM(revenue) FROM url0 GROUP BY region ORDER BY 2 DESC'
+# Query CSV from stdin (no files or network needed)
+printf 'name,age\nAlice,30\nBob,25\n' | sql-pipe 'SELECT name FROM t WHERE age > 27'
 
-# Or pass files directly — each file becomes a table named after its basename
-$ sql-pipe orders.csv 'SELECT * FROM orders WHERE amount > 100'
+# Query a live public JSON API
+sql-pipe --url gh_release=https://api.github.com/repos/vmvarela/sql-pipe/releases/latest \
+  'SELECT tag_name FROM gh_release'
 ```
 
 ![sql-pipe demo: joining two CSV files, counting errors in NDJSON logs, and profiling a CSV with --inspect stats](docs/demo.gif)
@@ -34,7 +36,7 @@ Pre-built binaries for Linux, macOS and Windows are on the [Releases page](https
 
 ## Usage
 
-Input comes from stdin or file arguments. For CSV and TSV, the first row must be a header — those column names become the schema. Results go to stdout as comma-separated values by default.
+Input comes from stdin, files or HTTP URLs. For CSV and TSV, the first row is the header and defines the schema. By default, results are formatted as a table in an interactive terminal and as CSV when piped or redirected.
 
 ### Named sources
 
@@ -321,10 +323,10 @@ sql-pipe data.csv 'SELECT name, amount AS revenue FROM t'
 sql-pipe data.csv 'SELECT CAST(zip AS TEXT) AS zip, amount FROM t'
 ```
 
-**Compare schemas of two files** — compose `--schema` with `diff`:
+**Compare schemas of two CSV files** — use stdin so both tables are named `t`:
 
 ```sh
-diff <(sql-pipe --schema v1.csv) <(sql-pipe --schema v2.csv)
+diff <(sql-pipe --inspect schema < v1.csv) <(sql-pipe --inspect schema < v2.csv)
 ```
 
 ### Flags
@@ -345,17 +347,12 @@ diff <(sql-pipe --schema v1.csv) <(sql-pipe --schema v2.csv)
 | `--json-path <path>` | Select a JSON array by dot-separated keys, e.g. `data.items`. Before the first `--url`, set the default for JSON files, stdin and URLs. After a URL, override only that URL’s path. |
 | `--http-header <header>` | Request header for the preceding `--url`, in `Key: Value` or `@PATH` form (one header per line, up to 64 KiB per file). Repeat to combine both forms. Requests with headers do not follow redirects; headerless requests follow up to five. |
 | `--max-body-size <bytes>` | Maximum `--url` response body size (default: `104857600`, 100MB). |
-| `--validate` | Parse the entire input and print a summary (`OK: <n> rows, <m> columns (col TYPE, ...)`) to stdout. Exit 0 on success, exit 2 on parse error. No query required. Compatible with `--delimiter`, `--tsv`, `--no-type-inference`, `-I`/`--input-format` (csv, tsv, json, ndjson, yaml, xml). JSON/NDJSON/YAML/XML columns are reported as TEXT. |
-| `--columns` | **Deprecated.** Use `--inspect columns` instead. Read the input header, print each column name on its own line, and exit 0. Supports CSV, TSV, JSON, NDJSON, YAML, and XML input. With `-v`/`--verbose`, also shows the inferred type per column (`name INTEGER`). Respects `--delimiter` and `--tsv`. Mutually exclusive with a query argument. |
-| `--sample [<n>]` | **Deprecated.** Use `--inspect sample` instead. Print a schema comment block to stderr and the first `<n>` data rows to stdout as CSV (default: `n=10`). The schema block lists each column name and its inferred type, prefixed with `#`. Implies `--header`. Compatible with `--delimiter` and `--tsv`. Mutually exclusive with `--json` and a query argument. No query required. |
-| `--stats` | **Deprecated.** Use `--inspect stats` instead. Load input and print per-column statistics (column name, type, non-null count, min, max, mean) as a formatted table. Mean is blank for non-numeric columns. Compatible with `--delimiter`, `--tsv`, `--no-type-inference`, `-I`/`--input-format`. Mutually exclusive with a query, `--columns`, `--validate`, `--sample`, and `--output`. |
-| `--profile` | Alias for `--stats` |
-| `--schema` | **Deprecated.** Use `--inspect schema` instead. Load input and print the inferred `CREATE TABLE` DDL to stdout. One DDL block per input file; stdin alone uses table `t`. Compatible with `--delimiter`, `--tsv`, `--no-type-inference`, `-I`/`--input-format`. Mutually exclusive with a query, `--columns`, `--validate`, `--sample`, `--stats`, `--output`, `--save`, and `-f`/`--file`. |
-| `--inspect <mode>` | Inspect input data without running a query. `<mode>` is one of: `columns` (list column names, one per line; with `-v` shows inferred types), `validate` (parse entire input, print summary: `OK: <n> rows, <m> columns`), `sample` [`<n>`] (print schema comment block and first `<n>` rows as CSV, default 10; `<n>` must be a positive integer placed directly after the mode — to sample a file whose name is a number, use `./N` or put it after `--`), `stats` (per-column statistics: type, non-null count, min, max, mean), `schema` (print inferred CREATE TABLE DDL). Mutually exclusive with a query argument, `--output`, `--explain`, and other inspect modes. Compatible with `--delimiter`, `--tsv`, `--no-type-inference`, `-I`/`--input-format` (csv, tsv, json, ndjson, yaml, xml, parquet). `--sample` implies `--header`. `--sample` and `--stats` are mutually exclusive with `--json` output. |
-| `-S`, `--save <file>` | Use `<file>` as the SQLite database instead of an in-memory database. The file persists after sql-pipe exits and can be queried with `sqlite3`. Implies disk-backed behavior; cannot be combined with `--disk` or special modes (`--columns`, `--validate`, `--sample`, `--stats`, `--schema`, `--explain`). |
+| `--columns`, `--validate`, `--sample [<n>]`, `--stats`, `--profile`, `--schema` | Deprecated aliases for the corresponding `--inspect` modes (`--profile` → `--inspect stats`). |
+| `--inspect <mode>` | Inspect input data without running a query. `<mode>` is one of: `columns` (list column names, one per line; with `-v` shows inferred types), `validate` (parse entire input, print summary: `OK: <n> rows, <m> columns`; exit 0 on success, 2 on parse error), `sample` [`<n>`] (print schema comment block and first `<n>` rows as CSV, default 10; `<n>` must be a positive integer placed directly after the mode — to sample a file whose name is a number, use `./N` or put it after `--`), `stats` (per-column statistics: type, non-null count, min, max, mean), `schema` (print inferred CREATE TABLE DDL). Mutually exclusive with a query argument, `--output`, `--explain`, and other inspect modes. Compatible with `--delimiter`, `--tsv`, `--no-type-inference`, `-I`/`--input-format` (csv, tsv, json, ndjson, yaml, xml, parquet). The `sample` mode implies `--header`. The `sample` and `stats` modes are mutually exclusive with `--json` output. |
+| `-S`, `--save <file>` | Use `<file>` as the SQLite database instead of an in-memory database. The file persists after sql-pipe exits and can be queried with `sqlite3`. Implies disk-backed behavior; cannot be combined with `--disk` or `--inspect` or `--explain`. |
 | `--disk` | Use a file-backed temporary database instead of `:memory:`. Enables processing datasets larger than available RAM. Cannot be combined with `--save`. |
 | `--no-stdin` | Do not read from stdin. Prevents hangs in CI pipelines where stdin is a non-TTY pipe without EOF. |
-| `--explain` | Print the SQLite query plan to stderr before executing the query. Each line is prefixed with `QUERY PLAN: `. The actual query still runs and results go to stdout. Mutually exclusive with `--columns`, `--validate`, `--sample`, `--stats`, `--schema`, and `--output`. |
+| `--explain` | Print the SQLite query plan to stderr before executing the query. Each line is prefixed with `QUERY PLAN: `. The actual query still runs and results go to stdout. Mutually exclusive with `--inspect` and `--output`. |
 | `-p`, `--param <NAME=VALUE>` | Bind the SQL named parameter `:NAME` to `VALUE` as TEXT. Repeatable; the last value for a repeated `NAME` wins (also accepted as `--param=NAME=VALUE` / `-p=NAME=VALUE`). The value splits on the first `=`, may be empty, and may contain further `=`. Placeholders not supplied keep SQLite's default (`NULL`). A supplied name the query does not reference is an SQL error (exit 3); unknown-name and binding diagnostics never echo values, but SQL execution errors may include them. Not compatible with `--inspect` modes or `--repl`. Values always bind as TEXT: plain column comparisons convert via column affinity, but expression and aggregate comparisons may not coerce the parameter numerically — cast explicitly when needed, e.g. `SUM(age) >= CAST(:min AS INTEGER)`. |
 | `-r`, `--repl` | Enter interactive REPL mode after loading input data. Loads input once into SQLite, then presents a `sql>` prompt for interactive queries. Type `.exit`, `.quit`, `.q`, Ctrl-D, or Ctrl-C to exit. No query argument required. Cannot be combined with special modes, `-f`/`--file`, `--explain`, or `--output`. Compatible with `--save`, `--disk`, `-O`, and file arguments. |
 | `--xml-root <name>` | Root element name for XML I/O (default: `results`) |
@@ -365,7 +362,7 @@ diff <(sql-pipe --schema v1.csv) <(sql-pipe --schema v2.csv)
 | `--no-table` | Force CSV output even when stdout is a TTY |
 | `--null-value <string>` | Custom NULL representation in CSV/TSV/table output (default: `NULL`). JSON always uses native `null`. |
 | `--html-class <class>` | CSS class name for the HTML `<table>` element (`-O html` only) |
-| `--checksum` | Compute the SHA-256 hash of the result set and print it to stderr as `checksum: <hash>`. The hash covers the result bytes written to stdout or `--output`, not stderr messages. Works with all output formats, `--output`, `--disk`, `--save`, `--repl`, `--explain`, and `--verbose`. Skipped in inspect modes (`--columns`, `--validate`, `--sample`, `--stats`, `--schema`) since they don't produce result sets. |
+| `--checksum` | Compute the SHA-256 hash of the result set and print it to stderr as `checksum: <hash>`. The hash covers the result bytes written to stdout or `--output`, not stderr messages. Works with all output formats, `--output`, `--disk`, `--save`, `--repl`, `--explain`, and `--verbose`. Skipped in `--inspect` modes since they don't produce result sets. |
 | `-f`, `--file <file>` | Read SQL query from file instead of command line |
 | `-v`, `--verbose` | Print `Loaded <n> rows in <t>s` to stderr after loading (always on TTY; forced with flag) |
 | `-s`, `--silent` | Suppress `Loaded <n> rows in <t>s` and the progress counter from stderr unconditionally. Cannot be combined with `-v`/`--verbose` |
