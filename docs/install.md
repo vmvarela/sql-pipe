@@ -29,6 +29,26 @@ npm install -g @vmvarela/sql-pipe
 npx --yes @vmvarela/sql-pipe --version
 ```
 
+**PyPI (Python package managers):**
+
+```sh
+pipx install vmvarela-sql-pipe
+# Or run without a global installation:
+uvx --from vmvarela-sql-pipe sql-pipe --version
+```
+
+The [PyPI package](https://pypi.org/project/vmvarela-sql-pipe/) provides native binaries for supported Linux, macOS and Windows platforms.
+
+**OCI containers (Linux AMD64/ARM64):**
+
+```sh
+docker run --rm ghcr.io/vmvarela/sql-pipe:latest --version
+printf 'name,age\nAlice,30\nBob,25\n' | docker run --rm -i \
+  ghcr.io/vmvarela/sql-pipe:latest 'SELECT name FROM t WHERE age > 27'
+```
+
+For reproducible runs, pin a release tag instead of `latest`.
+
 **Debian / Ubuntu (APT repository):**
 
 ```sh
