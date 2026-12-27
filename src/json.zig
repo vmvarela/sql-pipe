@@ -194,12 +194,12 @@ test "JSON insert clears parameter bindings on success and SQL error" {
 ///
 /// Pre:  value is a parsed JSON value; path is a non-empty dot-separated key sequence
 /// Post: returns the JSON value at the given path
-///       fatals if any segment is empty, not found, or if an intermediate value is not an object
-pub fn navigateJsonPath(
+///       returns an error if any segment is empty, not found, or not an object
+fn navigateJsonPath(
     value: std.json.Value,
     path: []const u8,
     stderr_writer: *std.Io.Writer,
-) std.json.Value {
+) !std.json.Value {
     var current = value;
     var remaining = path;
     while (remaining.len > 0) {
@@ -207,13 +207,13 @@ pub fn navigateJsonPath(
         const key = remaining[0..dot];
         remaining = if (dot < remaining.len) remaining[dot + 1 ..] else &.{};
         if (key.len == 0)
-            fatal("--json-path '{s}': empty key segment (check for double dots or leading/trailing dots)", stderr_writer, .csv_error, .{path});
+            return invalidJson("--json-path '{s}': empty key segment (check for double dots or leading/trailing dots)", stderr_writer, .{path});
         const obj = switch (current) {
             .object => |o| o,
-            else => fatal("--json-path '{s}': '{s}' is not an object", stderr_writer, .csv_error, .{ path, key }),
+            else => return invalidJson("--json-path '{s}': '{s}' is not an object", stderr_writer, .{ path, key }),
         };
         current = obj.get(key) orelse
-            fatal("--json-path '{s}': key '{s}' not found in JSON document", stderr_writer, .csv_error, .{ path, key });
+            return invalidJson("--json-path '{s}': key '{s}' not found in JSON document", stderr_writer, .{ path, key });
     }
     return current;
 }
@@ -231,27 +231,35 @@ pub fn firstJsonObject(
     json_path: ?[]const u8,
     stderr_writer: *std.Io.Writer,
 ) FirstJsonResult {
+    return tryFirstJsonObject(parsed_value, json_path, stderr_writer) catch sqlite_helpers.exitWithError(.csv_error);
+}
+
+fn tryFirstJsonObject(
+    parsed_value: *const std.json.Value,
+    json_path: ?[]const u8,
+    stderr_writer: *std.Io.Writer,
+) !FirstJsonResult {
     const target: std.json.Value = if (json_path) |path|
-        navigateJsonPath(parsed_value.*, path, stderr_writer)
+        try navigateJsonPath(parsed_value.*, path, stderr_writer)
     else
         parsed_value.*;
 
     const rows: []const std.json.Value = if (json_path == null and target == .object) single: {
         if (target.object.keys().len == 0)
-            fatal("first JSON object has no keys", stderr_writer, .csv_error, .{});
+            return invalidJson("first JSON object has no keys", stderr_writer, .{});
         break :single @as(*const [1]std.json.Value, @ptrCast(parsed_value));
     } else switch (target) {
         .array => |a| a.items,
         else => if (json_path) |path|
-            fatal("--json-path '{s}': resolved to a non-array value; expected an array of objects", stderr_writer, .csv_error, .{path})
+            return invalidJson("--json-path '{s}': resolved to a non-array value; expected an array of objects", stderr_writer, .{path})
         else
-            fatal("JSON input must be an object or an array of objects", stderr_writer, .csv_error, .{}),
+            return invalidJson("JSON input must be an object or an array of objects", stderr_writer, .{}),
     };
     if (rows.len == 0) return .{ .rows = rows, .first_obj = null };
 
     const first_obj = switch (rows[0]) {
         .object => |o| o,
-        else => fatal("JSON array elements must be objects", stderr_writer, .csv_error, .{}),
+        else => return invalidJson("JSON array elements must be objects", stderr_writer, .{}),
     };
     return .{ .rows = rows, .first_obj = first_obj };
 }
@@ -279,45 +287,87 @@ pub fn loadJsonInput(
     const buf = sqlite_helpers.readAllInput(allocator, reader, stderr_writer, "JSON input");
     defer allocator.free(buf);
 
-    if (buf.len == 0) return 0; // Empty input - return 0 rows gracefully
+    return tryLoadJson(allocator, buf, db, table_name, max_rows, json_path, stderr_writer) catch |err|
+        sqlite_helpers.exitWithError(switch (err) {
+            error.RowLimitExceeded => .usage,
+            error.SqlFailed => .sql_error,
+            else => .csv_error,
+        });
+}
 
-    var parsed = std.json.parseFromSlice(std.json.Value, allocator, buf, .{}) catch
-        fatal("failed to parse JSON input", stderr_writer, .csv_error, .{});
+fn invalidJson(comptime message: []const u8, writer: *std.Io.Writer, args: anytype) error{InvalidJson} {
+    sqlite_helpers.reportError(message, writer, args);
+    return error.InvalidJson;
+}
+
+fn sqlFailed(db: *c.sqlite3, writer: *std.Io.Writer) error{SqlFailed} {
+    sqlite_helpers.reportError("{s}", writer, .{std.mem.span(c.sqlite3_errmsg(db))});
+    return error.SqlFailed;
+}
+
+fn allocationFailed(writer: *std.Io.Writer) error{OutOfMemory} {
+    sqlite_helpers.reportError("out of memory", writer, .{});
+    return error.OutOfMemory;
+}
+
+// Shared JSON loading path. Callers own the database; a failed load leaves no table.
+pub fn tryLoadJson(
+    allocator: std.mem.Allocator,
+    buf: []const u8,
+    db: *c.sqlite3,
+    table_name: []const u8,
+    max_rows: ?usize,
+    json_path: ?[]const u8,
+    stderr_writer: *std.Io.Writer,
+) error{ InvalidJson, RowLimitExceeded, OutOfMemory, SqlFailed }!usize {
+    if (buf.len == 0) return 0;
+
+    var parsed = std.json.parseFromSlice(std.json.Value, allocator, buf, .{}) catch |err| {
+        sqlite_helpers.reportError("failed to parse JSON input", stderr_writer, .{});
+        return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidJson;
+    };
     defer parsed.deinit();
 
-    const fj = firstJsonObject(&parsed.value, json_path, stderr_writer);
-    const first_obj = fj.first_obj orelse return 0; // Empty array - return 0 rows gracefully
+    const fj = try tryFirstJsonObject(&parsed.value, json_path, stderr_writer);
+    const first_obj = fj.first_obj orelse return 0;
+    const cols = first_obj.keys();
+    if (cols.len == 0) return invalidJson("first JSON object has no keys", stderr_writer, .{});
 
-    var cols: std.ArrayList([]const u8) = .empty;
-    defer cols.deinit(allocator);
-    var key_iter = first_obj.iterator();
-    while (key_iter.next()) |entry| {
-        cols.append(allocator, entry.key_ptr.*) catch
-            fatal("out of memory building column list", stderr_writer, .csv_error, .{});
+    if (c.sqlite3_exec(db, "SAVEPOINT input", null, null, null) != c.SQLITE_OK)
+        return sqlFailed(db, stderr_writer);
+    errdefer {
+        _ = c.sqlite3_exec(db, "ROLLBACK TO input", null, null, null);
+        _ = c.sqlite3_exec(db, "RELEASE input", null, null, null);
     }
-    if (cols.items.len == 0) fatal("first JSON object has no keys", stderr_writer, .csv_error, .{});
 
-    // Create all-TEXT table (column names are owned by parsed arena — valid until parsed.deinit())
-    createAllTextTable(allocator, db, table_name, cols.items, stderr_writer);
-    beginTransaction(db, stderr_writer);
-
-    const stmt = prepareInsertStmt(allocator, db, table_name, cols.items.len, stderr_writer);
+    sqlite_helpers.tryCreateTable(allocator, db, table_name, cols, null) catch |err| switch (err) {
+        error.OutOfMemory => return allocationFailed(stderr_writer),
+        error.SqlFailed => return sqlFailed(db, stderr_writer),
+    };
+    const stmt = sqlite_helpers.tryPrepareInsertStmt(allocator, db, table_name, cols.len) catch |err| switch (err) {
+        error.OutOfMemory => return allocationFailed(stderr_writer),
+        error.SqlFailed => return sqlFailed(db, stderr_writer),
+    };
     defer _ = c.sqlite3_finalize(stmt);
 
-    var rows_inserted: usize = 0;
-    for (fj.rows) |item| {
+    for (fj.rows, 1..) |item, row| {
         const obj = switch (item) {
             .object => |o| o,
-            else => fatal("JSON array element is not an object", stderr_writer, .csv_error, .{}),
+            else => return invalidJson("JSON array element is not an object", stderr_writer, .{}),
         };
-        rows_inserted += 1;
-        sqlite_helpers.checkMaxRows(rows_inserted, max_rows, stderr_writer);
-        insertRowFromJson(allocator, stmt, cols.items, obj) catch
-            fatal("{s}", stderr_writer, .sql_error, .{std.mem.span(c.sqlite3_errmsg(db))});
+        if (max_rows) |limit| if (row > limit) {
+            sqlite_helpers.reportError("input exceeds --max-rows limit ({d} rows)", stderr_writer, .{limit});
+            return error.RowLimitExceeded;
+        };
+        insertRowFromJson(allocator, stmt, cols, obj) catch |err| switch (err) {
+            error.OutOfMemory => return allocationFailed(stderr_writer),
+            else => return sqlFailed(db, stderr_writer),
+        };
     }
 
-    commitTransaction(db, stderr_writer);
-    return rows_inserted;
+    if (c.sqlite3_exec(db, "RELEASE input", null, null, null) != c.SQLITE_OK)
+        return sqlFailed(db, stderr_writer);
+    return fj.rows.len;
 }
 
 /// loadNdjsonInput(allocator, reader, db, table_name, max_rows, stderr_writer) → usize

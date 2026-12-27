@@ -1,0 +1,10 @@
+.{
+    .name = .core_query,
+    .version = "0.0.0",
+    .fingerprint = 0x723c940b1c3e159a,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .sql_pipe = .{ .path = "../.." },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "main.zig" },
+}
