@@ -536,6 +536,32 @@ error: no such column: amout
 - **[zepp-weight](tools/zepp-weight/)**: bash tool demonstrating `--url` with HTTP headers, `--json-path`, `json_extract()` and named parameters. Prints Zepp body measurements newest-first; includes a synthetic fixture and offline checks.
 - **[live-dashboard](tools/live-dashboard/)**: bash tool that polls the USGS earthquake GeoJSON feed with `--url`/`--json-path` and writes a self-refreshing HTML table; includes a synthetic fixture, offline checks and a local-server demo.
 
+**Repository hotspots: which files change the most**
+
+`git log` already knows; SQL does the counting:
+
+```sh
+$ { echo file; git log --since='6 months ago' --name-only --pretty=format: \
+      | grep -v '^$'; } \
+  | sql-pipe 'SELECT file, COUNT(*) AS changes FROM t
+              GROUP BY file ORDER BY changes DESC, file LIMIT 20'
+src/main.zig,4
+src/http.zig,3
+README.md,1
+```
+
+The `echo file` header names the single column. Add `-O markdown` to paste
+the ranking into an issue or a pull request. The same trick counts commits
+per author and month:
+
+```sh
+$ { echo 'month,author'; \
+    git log --since='6 months ago' --pretty=format:'%ad,%an' \
+            --date=format:'%Y-%m'; } \
+  | sql-pipe 'SELECT month, author, COUNT(*) AS commits FROM t
+              GROUP BY month, author ORDER BY month DESC, commits DESC'
+```
+
 **Multi-file join:**
 
 ```sh
