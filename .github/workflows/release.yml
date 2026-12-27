@@ -6,8 +6,6 @@ on:
       - "v*.*.*"
 
 env:
-  SQLITE_VERSION: "3490100"
-  SQLITE_YEAR: "2025"
   ZIG_VERSION: "0.17.1"
 
 jobs:
@@ -71,28 +69,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y scdoc
-
-      - name: Download SQLite amalgamation
-        run: |
-          mkdir -p lib
-          curl -fsSL "https://www.sqlite.org/${{ env.SQLITE_YEAR }}/sqlite-amalgamation-${{ env.SQLITE_VERSION }}.zip" -o sqlite.zip
-          unzip -j sqlite.zip "*/sqlite3.c" "*/sqlite3.h" -d lib/
-          echo "SQLite $(grep -m1 SQLITE_VERSION lib/sqlite3.h | awk '{print $3}')"
-
-      - name: Download libyaml amalgamation
-        run: |
-          mkdir -p lib/yaml
-          curl -fsSL "https://github.com/yaml/libyaml/archive/refs/tags/0.2.5.tar.gz" -o /tmp/yaml-0.2.5.tar.gz
-          tar -xzf /tmp/yaml-0.2.5.tar.gz -C /tmp
-          cp /tmp/libyaml-0.2.5/include/yaml.h lib/yaml/yaml.h
-          cp /tmp/libyaml-0.2.5/src/yaml_private.h lib/yaml/yaml_private.h
-          cp /tmp/libyaml-0.2.5/src/api.c lib/yaml/api.c
-          cp /tmp/libyaml-0.2.5/src/parser.c lib/yaml/parser.c
-          cp /tmp/libyaml-0.2.5/src/scanner.c lib/yaml/scanner.c
-          cp /tmp/libyaml-0.2.5/src/reader.c lib/yaml/reader.c
-          cp /tmp/libyaml-0.2.5/src/writer.c lib/yaml/writer.c
-          cp /tmp/libyaml-0.2.5/src/loader.c lib/yaml/loader.c
-          echo "libyaml 0.2.5 ready"
 
       - name: Build
         run: |

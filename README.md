@@ -135,17 +135,10 @@ To build from source (requires [Zig 0.17.1+](https://ziglang.org/download/)):
 ```sh
 git clone https://github.com/vmvarela/sql-pipe
 cd sql-pipe
-mkdir -p lib/yaml
-curl -fsSL https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip -o sqlite.zip
-unzip -j sqlite.zip '*/sqlite3.c' '*/sqlite3.h' -d lib/
-curl -fsSL https://github.com/yaml/libyaml/archive/refs/tags/0.2.5.tar.gz -o libyaml.tar.gz
-tar -xzf libyaml.tar.gz --strip-components=2 -C lib/yaml \
-    libyaml-0.2.5/include/yaml.h libyaml-0.2.5/src/yaml_private.h \
-    libyaml-0.2.5/src/api.c libyaml-0.2.5/src/parser.c libyaml-0.2.5/src/scanner.c \
-    libyaml-0.2.5/src/reader.c libyaml-0.2.5/src/writer.c libyaml-0.2.5/src/loader.c
 zig build -Dbundle-sqlite=true -Doptimize=ReleaseSafe
 ```
 
+Zig downloads the pinned SQLite and libyaml sources automatically and verifies their package hashes.
 Binary lands at `./zig-out/bin/sql-pipe`. SQLite, libyaml and compression codecs are bundled.
 
 Run `zig build unit-test -Dbundle-sqlite=true` for the unit tests. On Linux and macOS, `zig build test -Dbundle-sqlite=true` runs the unit tests and the CLI integration suites, including a local HTTP server.
