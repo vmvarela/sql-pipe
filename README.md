@@ -30,7 +30,7 @@ curl -sSL https://raw.githubusercontent.com/vmvarela/sql-pipe/master/install.sh 
 npm install -g @vmvarela/sql-pipe
 ```
 
-Pre-built binaries for Linux, macOS and Windows are on the [Releases page](https://github.com/vmvarela/sql-pipe/releases). APT, RPM, APK, AUR, Nix, Scoop, WinGet (pending review) and building from source are covered in [docs/install.md](docs/install.md).
+Pre-built binaries for Linux, macOS and Windows are on the [Releases page](https://github.com/vmvarela/sql-pipe/releases). PyPI, OCI containers, APT, RPM, APK, AUR, Nix, Scoop, WinGet (pending review) and building from source are covered in [docs/install.md](docs/install.md).
 
 ## Usage
 
