@@ -1,7 +1,18 @@
 name: Zig dependency updates
 
 on:
+  schedule:
+    - cron: '17 6 * * 1'
   workflow_dispatch:
+    inputs:
+      create_pr:
+        description: Create or update the dependency PR if changes are found
+        type: boolean
+        default: false
+
+concurrency:
+  group: zig-deps-update
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -9,29 +20,29 @@ permissions:
 jobs:
   propose:
     runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.propose.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
-        with:
-          version: 0.17.1
-          use-cache: false
-      - name: Test updater
-        run: python3 -B -m unittest discover -s tests -p test_zig_deps_update.py
-      - name: Prepare local update
+      - uses: ./.github/actions/zig-deps
         id: propose
-        shell: bash
-        run: |
-          set -o pipefail
-          python3 -B tools/zig-deps-update.py --apply | tee -a "$GITHUB_STEP_SUMMARY"
-          git diff --stat | tee -a "$GITHUB_STEP_SUMMARY"
-          git diff -- build.zig.zon build.zig > "$RUNNER_TEMP/zig-deps.patch"
-          if [ -s "$RUNNER_TEMP/zig-deps.patch" ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: steps.propose.outputs.changed == 'true'
+
+  publish:
+    needs: propose
+    if: needs.propose.outputs.changed == 'true' && github.repository == 'vmvarela/sql-pipe' && github.ref == 'refs/heads/master' && (github.event_name == 'schedule' || inputs.create_pr == true)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          name: zig-deps-patch
-          path: ${{ runner.temp }}/zig-deps.patch
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/zig-deps
+        with:
+          mode: publish
+          token: ${{ secrets.GITHUB_TOKEN }}

@@ -60,6 +60,27 @@ def github_release(repo):
     return release
 
 
+def github_update_url(url, tag):
+    match = GITHUB.fullmatch(url) or GIT.fullmatch(url)
+    groups = match.groupdict()
+    repo = groups["repo"]
+    old = groups.get("tag") or groups.get("release")
+    if url.startswith("git+"):
+        return url.rsplit("#", 1)[0] + "#" + tag
+    # LibYAML publishes a source release with a digest; prefer that over a tag snapshot.
+    if repo == "yaml/libyaml":
+        asset_name = f"yaml-{tag.removeprefix('v')}.tar.gz"
+    elif groups.get("asset"):
+        asset_name = groups["asset"]
+        if old in asset_name:
+            asset_name = asset_name.replace(old, tag)
+        else:
+            asset_name = asset_name.replace(old.removeprefix("v"), tag.removeprefix("v"))
+    else:
+        return f"https://github.com/{repo}/archive/refs/tags/{tag}.tar.gz"
+    return f"https://github.com/{repo}/releases/download/{tag}/{asset_name}"
+
+
 def candidate(url):
     if match := SQLITE.fullmatch(url):
         n = int(match[1])
@@ -85,20 +106,11 @@ def candidate(url):
     tag = release["tag_name"]
     if version(tag) <= version(old):
         return (version(old), version(tag), url, None)
-    if url.startswith("git+"):
-        return (version(old), version(tag), url.rsplit("#", 1)[0] + "#" + tag, None)
-    # LibYAML publishes a source release with a digest; prefer that over a tag snapshot.
-    if repo == "yaml/libyaml":
-        asset_name = f"yaml-{tag.removeprefix('v')}.tar.gz"
-    elif groups.get("asset"):
-        asset_name = groups["asset"]
-        if old in asset_name:
-            asset_name = asset_name.replace(old, tag)
-        else:
-            asset_name = asset_name.replace(old.removeprefix("v"), tag.removeprefix("v"))
-    else:
-        return (version(old), version(tag), f"https://github.com/{repo}/archive/refs/tags/{tag}.tar.gz", None)
-    expected_url = f"https://github.com/{repo}/releases/download/{tag}/{asset_name}"
+    expected_url = github_update_url(url, tag)
+    asset_match = GITHUB.fullmatch(expected_url)
+    asset_name = asset_match["asset"] if asset_match else None
+    if not asset_name:
+        return (version(old), version(tag), expected_url, None)
     assets = [a for a in release["assets"] if a["name"] == asset_name and a["browser_download_url"] == expected_url]
     if len(assets) != 1:
         raise ValueError(f"cannot identify release asset: {expected_url}")
@@ -154,7 +166,7 @@ def main():
     parser.add_argument("--apply", action="store_true", help="Update local files (no commit or push)")
     parser.add_argument("--only", nargs="+", help="Limit to specific dependency names")
     args = parser.parse_args()
-    root = Path(__file__).resolve().parents[1]
+    root = Path.cwd()
     manifest_path = root / "build.zig.zon"
     build_path = root / "build.zig"
     manifest, build = manifest_path.read_text(), build_path.read_text()

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-SPEC = importlib.util.spec_from_file_location("updater", Path(__file__).resolve().parents[1] / "tools/zig-deps-update.py")
+SPEC = importlib.util.spec_from_file_location("updater", Path(__file__).resolve().parents[1] / "zig-deps-update.py")
 updater = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(updater)
 
