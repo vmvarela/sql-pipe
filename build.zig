@@ -4,12 +4,12 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // Use -Dbundle-sqlite=true to compile sqlite3.c from lib/ instead of
+    // Use -Dbundle-sqlite=true to compile the pinned SQLite amalgamation instead of
     // linking the system library. Required for cross-compilation.
     const bundle_sqlite = b.option(
         bool,
         "bundle-sqlite",
-        "Compile SQLite from lib/sqlite3.c (enables cross-compilation)",
+        "Compile the pinned SQLite amalgamation (enables cross-compilation)",
     ) orelse false;
 
     // Version: release CI injects from git tag with -Dversion=X.Y.Z
@@ -35,10 +35,11 @@ pub fn build(b: *std.Build) void {
     exe.root_module.addOptions("build_options", build_options);
 
     // Translate sqlite3.h to Zig declarations, exposed as @import("c").
-    // We always use lib/sqlite3.h for stable type declarations regardless of
+    // Always use the pinned sqlite3.h for stable type declarations regardless of
     // whether we bundle or link the system SQLite library.
+    const sqlite = b.dependency("sqlite", .{});
     const translate_c = b.addTranslateC(.{
-        .root_source_file = b.path("lib/sqlite3.h"),
+        .root_source_file = sqlite.path("sqlite3.h"),
         .target = target,
         .optimize = optimize,
     });
@@ -88,9 +89,9 @@ pub fn build(b: *std.Build) void {
     exe.root_module.addImport("zig_xml", zig_xml.module("xml"));
 
     if (bundle_sqlite) {
-        exe.root_module.addIncludePath(b.path("lib"));
+        exe.root_module.addIncludePath(sqlite.path(""));
         exe.root_module.addCSourceFile(.{
-            .file = b.path("lib/sqlite3.c"),
+            .file = sqlite.path("sqlite3.c"),
             .flags = &.{ "-DSQLITE_OMIT_LOAD_EXTENSION=1", "-DSQLITE_ENABLE_MATH_FUNCTIONS=1" },
         });
     } else {
@@ -100,19 +101,21 @@ pub fn build(b: *std.Build) void {
     // Bundle libyaml — only used for loading, so compile api.c, parser.c,
     // scanner.c, reader.c, writer.c, loader.c. Skip dumper.c, emitter.c
     // (we don't emit YAML).
-    exe.root_module.addIncludePath(b.path("lib/yaml"));
+    const libyaml = b.dependency("libyaml", .{});
+    exe.root_module.addIncludePath(libyaml.path("include"));
 
-    exe.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/api.c"), .flags = &.{
+    exe.root_module.addCSourceFile(.{ .file = libyaml.path("src/api.c"), .flags = &.{
         "-DYAML_VERSION_MAJOR=0",
         "-DYAML_VERSION_MINOR=2",
         "-DYAML_VERSION_PATCH=5",
         "-DYAML_VERSION_STRING=\"0.2.5\"",
     } });
-    exe.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/parser.c"), .flags = &.{} });
-    exe.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/scanner.c"), .flags = &.{} });
-    exe.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/reader.c"), .flags = &.{} });
-    exe.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/writer.c"), .flags = &.{} });
-    exe.root_module.addCSourceFile(.{ .file = b.path("lib/yaml/loader.c"), .flags = &.{} });
+
+    exe.root_module.addCSourceFiles(.{
+        .root = libyaml.path("src"),
+        .files = &.{ "parser.c", "scanner.c", "reader.c", "writer.c", "loader.c" },
+        .flags = &.{},
+    });
 
     b.installArtifact(exe);
 
