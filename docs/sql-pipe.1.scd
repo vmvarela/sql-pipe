@@ -19,10 +19,11 @@ SYNOPSIS
 	*sql-pipe* --completions <shell>
 
 DESCRIPTION
-	sql-pipe reads CSV, JSON, NDJSON, YAML, XML, or Parquet data from standard input
-	and/or file arguments, loads it into an in-memory SQLite database,
-	executes the provided SQL query, and prints the results as CSV (or
-	JSON/XML when requested) to standard output.
+	sql-pipe reads CSV, JSON, NDJSON, YAML, XML, or Parquet data from standard input,
+	files or HTTP URLs, loads it into an in-memory SQLite database,
+	executes the provided SQL query, and prints results to standard output.
+	By default, results are formatted as a table in an interactive terminal
+	and as CSV when piped or redirected.
 
 	Stdin alone creates a table named *t*. In a query with files or URLs,
 	stdin creates a table named *stdin*. Each file creates a table named
@@ -53,7 +54,7 @@ DESCRIPTION
 	behavior and treat all columns as TEXT.
 
 	By default, input fields are parsed as comma-separated values. Use
-	*--delimiter* (or *-d*) to parse other delimiters (1–8 characters), or *--tsv*
+	*--delimiter* (or *-d*) to parse other delimiters (1–8 bytes), or *--tsv*
 	for tab-separated input.
 
 	Exit codes follow a structured convention for scripting integration (see EXIT CODES
@@ -115,14 +116,19 @@ OPTIONS
 		accidentally piping extremely large files into memory.
 
 	*--sources* <yaml>
-		Resolve @name inputs from a YAML catalog with location and optional format.
-		JSON entries may specify json_path. HTTP entries may reference a private headers_file. Relative file locations
-		are resolved relative to the catalog. Dots become
-		underscores in SQL table names.
+		Resolve requested @name inputs from a local YAML catalog with location
+		and optional format. JSON entries may specify json_path. HTTP entries
+		may reference a private headers_file. Relative locations are resolved
+		relative to the catalog. Dots become underscores in SQL table names.
+		HTTP entries use the same single-response behavior as *--url*; no
+		automatic pagination or persistent cache.
 
 	*-u, --url* <url>
-		Fetch HTTP or HTTPS input. Use *NAME=URL* for a custom table name.
-		Use *-I* after the URL to specify its input format.
+		Fetch one HTTP or HTTPS response. Use *NAME=URL* for a custom table
+		name. Use *-I* after the URL to specify its input format. Each source
+		has a 30-second whole-request timeout, including permitted redirects.
+		No automatic pagination is performed. For additional pagination or
+		authentication flows, pipe structured output from an external API client.
 
 	*--json-path* <path>
 		Select a JSON array by dot-separated keys (e.g. *data.items*).
@@ -140,8 +146,8 @@ OPTIONS
 		redirects; headerless requests follow up to five.
 
 	*--max-body-size* <bytes>
-		Limit the *--url* response body to <bytes>. Default: *104857600* bytes
-		(100MB).
+		Limit each *--url* response body to <bytes>. Default: *104857600* bytes
+		(100 MiB).
 
 	*-S, --save* <file>
 		Use <file> as the SQLite database instead of an in-memory
@@ -375,7 +381,7 @@ EXAMPLES
 
 		$ sql-pipe orders.csv 'SELECT \* FROM orders WHERE amount > 100'
 
-	Fetch URL input into table t:
+	Fetch URL input into table url0:
 
 		$ sql-pipe --url https://example.com/orders.csv 'SELECT \* FROM url0'
 
@@ -590,12 +596,11 @@ EXIT CODES
 		Success: query executed successfully and results were output.
 
 	*1*
-		Usage error: missing query argument, unrecognized flag, or argument parsing
-		failure.
+		Usage, network or HTTP error: missing query, invalid arguments or
+		failed HTTP request.
 
 	*2*
-		CSV parse error: malformed CSV input (e.g., mismatched quotes, incomplete
-		fields).
+		Input parse error: malformed structured input.
 
 	*3*
 		SQL error: query execution failed in SQLite (e.g., invalid SQL syntax,

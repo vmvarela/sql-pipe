@@ -218,16 +218,17 @@ pub fn printUsage(writer: *std.Io.Writer) !void {
         \\       sql-pipe -f <file> [OPTIONS] [<file>...]
         \\       sql-pipe --repl [OPTIONS] [<file>...]
         \\
-        \\Reads input from stdin and/or file arguments, loads each into an in-memory
-        \\SQLite table, runs <query>, and prints results to stdout.
+        \\Reads input from stdin, files or HTTP URLs, loads each into an in-memory
+        \\SQLite table, runs <query>, and prints results to stdout (table in a
+        \\terminal, CSV when piped or redirected, by default).
         \\
         \\File arguments: each becomes a table named after its basename (sans extension).
-        \\Stdin (when piped) is always loaded into table `t`. Combine files with stdin
-        \\for joins: e.g. cat data.csv | sql-pipe lookup.csv 'SELECT ... FROM t JOIN lookup ...'
+        \\Stdin alone uses table `t`; with files or URLs it uses `stdin`.
+        \\Combine sources with SQL, e.g. SELECT ... FROM stdin JOIN lookup ...
         \\
         \\Options:
         \\  --sources <yaml>             Resolve @name inputs using this local catalog
-        \\  -d, --delimiter <string>     Input field delimiter for CSV: 1–8 chars (default: ,)
+        \\  -d, --delimiter <string>     Input field delimiter for CSV: 1–8 bytes (default: ,)
         \\  --tsv                        Alias for --delimiter '\t'
         \\  -I, --input-format <fmt>     Input format: csv (default), tsv, json, ndjson, xml, yaml, parquet
         \\                               Overrides file extension auto-detection; stdin always uses this value
@@ -278,9 +279,10 @@ pub fn printUsage(writer: *std.Io.Writer) !void {
         \\  -V, --version                Show version and exit
         \\
         \\HTTP Input:
-        \\  -u, --url <url>              Fetch input data from HTTP/HTTPS URL (repeatable)
+        \\  -u, --url <url>              Fetch one HTTP/HTTPS response (repeatable; no automatic pagination)
         \\                               Each URL becomes a table: url0, url1... or use NAME=URL
         \\                               Can combine with file arguments and stdin
+        \\                               30-second timeout per source, including permitted redirects
         \\  --input-format <fmt>         Override input format for the preceding --url
         \\                               csv (default), tsv, json, ndjson, xml, yaml, parquet
         \\                               Before the first --url, sets the default for all inputs
@@ -288,7 +290,7 @@ pub fn printUsage(writer: *std.Io.Writer) !void {
         \\                               Format: "Key: Value" or @PATH (one header per line, max 64 KiB).
         \\                               Requests with headers don't follow redirects.
         \\                               Must appear after a --url flag
-        \\  --max-body-size <bytes>      Maximum response body size for ALL --url (default: 104857600 = 100MB)
+        \\  --max-body-size <bytes>      Maximum response body size per URL (default: 104857600 = 100 MiB)
         \\
         \\Exit codes:
         \\  0  Success
