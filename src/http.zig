@@ -493,6 +493,8 @@ fn linkSegmentNext(segment: []const u8) error{InvalidLink}!?[]const u8 {
     // Parameters split on ';' outside quoted strings. Validate every
     // parameter even after a match: a malformed tail must not pass silently.
     var found: ?[]const u8 = null;
+    var rel_seen = false;
+    var anchor_seen = false;
     var param_start: usize = 1;
     var in_quote = false;
     var escaped = false;
@@ -500,10 +502,7 @@ fn linkSegmentNext(segment: []const u8) error{InvalidLink}!?[]const u8 {
     while (j <= rest.len) : (j += 1) {
         if (j == rest.len) {
             if (in_quote) return error.InvalidLink;
-            if (try linkParamNext(rest[param_start..], target)) |matched| {
-                if (found != null) return error.InvalidLink;
-                found = matched;
-            }
+            try classifyParam(rest[param_start..], &rel_seen, &anchor_seen, &found, target);
             break;
         }
         const ch = rest[j];
@@ -513,50 +512,64 @@ fn linkSegmentNext(segment: []const u8) error{InvalidLink}!?[]const u8 {
         }
         if (ch == '"') in_quote = true;
         if (ch == ';') {
-            if (try linkParamNext(rest[param_start..j], target)) |matched| {
-                if (found != null) return error.InvalidLink;
-                found = matched;
-            }
+            try classifyParam(rest[param_start..j], &rel_seen, &anchor_seen, &found, target);
             param_start = j + 1;
         }
     }
+    // `anchor` re-targets the relation to another context; following such a
+    // link as a plain next page would import a different collection.
+    if (found != null and anchor_seen) return error.InvalidLink;
     return found;
 }
 
-fn linkParamNext(raw_param: []const u8, target: []const u8) error{InvalidLink}!?[]const u8 {
+/// Validate one `name=value` parameter and record its effect: a duplicated
+/// `rel`, an empty `rel` value, or a non-token relation all fail loudly.
+fn classifyParam(raw_param: []const u8, rel_seen: *bool, anchor_seen: *bool, found: *?[]const u8, target: []const u8) error{InvalidLink}!void {
     const param = std.mem.trim(u8, raw_param, " \t");
-    if (param.len == 0) return null;
+    if (param.len == 0) return error.InvalidLink;
     const eq = std.mem.indexOfScalar(u8, param, '=') orelse return error.InvalidLink;
     const name = std.mem.trim(u8, param[0..eq], " \t");
     if (!isSafeHeaderName(name)) return error.InvalidLink;
-    var value = std.mem.trim(u8, param[eq + 1 ..], " \t");
-    if (value.len > 0 and value[0] == '"') {
-        if (value.len < 2 or value[value.len - 1] != '"') return error.InvalidLink;
-        const inner = value[1 .. value.len - 1];
-        var esc = false;
-        for (inner) |ch| {
-            if (esc) {
-                esc = false;
-            } else if (ch == '\\') {
-                esc = true;
-            } else if (ch == '"') {
-                return error.InvalidLink;
-            }
-        }
-        if (esc) return error.InvalidLink;
-        value = inner;
-    } else if (!isSafeHeaderName(value)) {
-        // Unquoted values must be a single token (rejects `next""`, empty,
-        // and other stray characters instead of silently not matching).
-        return error.InvalidLink;
-    }
-    if (std.ascii.eqlIgnoreCase(name, "rel")) {
+    const value = try paramValue(std.mem.trim(u8, param[eq + 1 ..], " \t"));
+
+    if (std.ascii.eqlIgnoreCase(name, "anchor")) {
+        anchor_seen.* = true;
+    } else if (std.ascii.eqlIgnoreCase(name, "rel")) {
+        if (rel_seen.*) return error.InvalidLink;
+        rel_seen.* = true;
         var tokens = std.mem.tokenizeAny(u8, value, " \t");
+        var any = false;
         while (tokens.next()) |token| {
-            if (std.ascii.eqlIgnoreCase(token, "next")) return target;
+            any = true;
+            if (!isSafeHeaderName(token)) return error.InvalidLink;
+            if (std.ascii.eqlIgnoreCase(token, "next")) found.* = target;
+        }
+        if (!any) return error.InvalidLink;
+    }
+}
+
+/// Unquoted values must be a single token; quoted values keep their inner
+/// text (validated for escapes and stray quotes). Empty quoted is allowed
+/// for ordinary parameters; `rel` rejects it in the caller.
+fn paramValue(value: []const u8) error{InvalidLink}![]const u8 {
+    if (value.len == 0 or value[0] != '"') {
+        if (!isSafeHeaderName(value)) return error.InvalidLink;
+        return value;
+    }
+    if (value.len < 2 or value[value.len - 1] != '"') return error.InvalidLink;
+    const inner = value[1 .. value.len - 1];
+    var esc = false;
+    for (inner) |ch| {
+        if (esc) {
+            esc = false;
+        } else if (ch == '\\') {
+            esc = true;
+        } else if (ch == '"') {
+            return error.InvalidLink;
         }
     }
-    return null;
+    if (esc) return error.InvalidLink;
+    return inner;
 }
 
 /// `scheme://authority` slice of a URL, or null when it has no authority.
@@ -683,8 +696,9 @@ fn removeDotSegments(allocator: std.mem.Allocator, path: []const u8) error{OutOf
         if (idx > 0) try out.append(allocator, '/');
         try out.appendSlice(allocator, seg);
     }
-    // "/a/." and "/a/.." collapse to a directory: restore the trailing '/'.
-    if ((std.mem.endsWith(u8, path, "/.") or std.mem.endsWith(u8, path, "/..")) and out.items.len > 0 and out.items[out.items.len - 1] != '/')
+    // "/a/." and "/a/.." collapse to a directory: "/a/.." -> "/a/", and an
+    // empty segment before the dot counts too: "/a//.." -> "/a//".
+    if ((std.mem.endsWith(u8, path, "/.") or std.mem.endsWith(u8, path, "/..")) and segments.items.len > 0)
         try out.append(allocator, '/');
     return out.toOwnedSlice(allocator);
 }
@@ -782,6 +796,14 @@ test "Link header next extraction" {
     try std.testing.expectError(error.InvalidLink, parseLinkNext("</p2>; rel=\"next\"; invalid"));
     try std.testing.expectError(error.InvalidLink, parseLinkNext("</p2>; rel=\"next\", </p3>; rel=\"next\""));
     try std.testing.expectEqual(null, try parseLinkNext("</p2>; title=\"\"; rel=\"last\""));
+    // A next link scoped by `anchor` belongs to another context: refuse it.
+    try std.testing.expectError(error.InvalidLink, parseLinkNext("</other>; anchor=\"/independent\"; rel=\"next\""));
+    try std.testing.expectEqual(null, try parseLinkNext("</other>; anchor=\"/independent\"; rel=\"prev\""));
+    // `rel` grammar: empty, non-token, or duplicated relations fail loudly.
+    try std.testing.expectError(error.InvalidLink, parseLinkNext("</p2>; rel=\"\""));
+    try std.testing.expectError(error.InvalidLink, parseLinkNext("</p2>; rel=\"next,\""));
+    try std.testing.expectError(error.InvalidLink, parseLinkNext("</p2>; rel=\"prev\"; rel=\"next\""));
+    try std.testing.expectError(error.InvalidLink, parseLinkNext("</p2>; rel=next;"));
 }
 
 test "Link next resolution and same-origin check" {
@@ -826,6 +848,15 @@ test "Link next resolution and same-origin check" {
         const resolved = try resolveNextLink(a, current, "https://api.example.com?cursor=abc");
         defer a.free(resolved);
         try std.testing.expectEqualStrings("https://api.example.com?cursor=abc", resolved);
+    }
+    {
+        // A trailing "/." or "/.." keeps a preceding empty segment.
+        const dotted = try resolveNextLink(a, current, "/tenant//.");
+        defer a.free(dotted);
+        try std.testing.expectEqualStrings("https://api.example.com/tenant//", dotted);
+        const parent = try resolveNextLink(a, current, "/tenant//child/..");
+        defer a.free(parent);
+        try std.testing.expectEqualStrings("https://api.example.com/tenant//", parent);
     }
     {
         // Empty interior path segments are preserved, not collapsed.
