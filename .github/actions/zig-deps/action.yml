@@ -5,7 +5,7 @@ inputs:
     description: Prepare a patch (propose) or publish the prepared patch (publish).
     default: propose
   token:
-    description: GitHub token with write permissions, used only in publish mode.
+    description: GitHub token (read-only for propose; write permissions for publish).
     required: false
 outputs:
   changed:
