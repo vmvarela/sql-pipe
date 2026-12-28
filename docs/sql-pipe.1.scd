@@ -120,15 +120,26 @@ OPTIONS
 		and optional format. JSON entries may specify json_path. HTTP entries
 		may reference a private headers_file. Relative locations are resolved
 		relative to the catalog. Dots become underscores in SQL table names.
-		HTTP entries use the same single-response behavior as *--url*; no
-		automatic pagination or persistent cache.
+		HTTP entries use the same single-response behavior as *--url*,
+		unless the entry sets *pagination: link*, which requires
+		*format: json* and a remote location. Paginated entries follow
+		same-origin HTTP *Link* header *rel="next"* targets (relative links
+		are resolved against the response URL) and append every page to
+		the same table, applying *json_path*, *--max-rows* and
+		*--max-body-size* cumulatively. At most 100 pages are followed
+		under one shared 30-second deadline; repeated links, malformed
+		links, cross-origin targets, and HTTP or parse failures abort
+		the whole source without partial rows. Paginated entries do
+		not follow redirects. A Link chain reads a changing API over
+		time and is not a consistent point-in-time snapshot. There is
+		no persistent cache.
 
 	*-u, --url* <url>
 		Fetch one HTTP or HTTPS response. Use *NAME=URL* for a custom table
 		name. Use *-I* after the URL to specify its input format. Each source
 		has a 30-second whole-request timeout, including permitted redirects.
-		No automatic pagination is performed. For additional pagination or
-		authentication flows, pipe structured output from an external API client.
+		No automatic pagination is performed for *--url*; use a named
+		*--sources* entry with *pagination: link* to follow Link headers.
 
 	*--json-path* <path>
 		Select a JSON array by dot-separated keys (e.g. *data.items*).
@@ -146,8 +157,9 @@ OPTIONS
 		redirects; headerless requests follow up to five.
 
 	*--max-body-size* <bytes>
-		Limit each *--url* response body to <bytes>. Default: *104857600* bytes
-		(100 MiB).
+		Limit each *--url* response body to <bytes>. For a paginated named
+		source the limit is one cumulative budget across all pages. Default:
+		*104857600* bytes (100 MiB).
 
 	*-S, --save* <file>
 		Use <file> as the SQLite database instead of an in-memory

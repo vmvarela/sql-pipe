@@ -50,8 +50,51 @@ expected,github,pypi,status
 
 Each execution downloads both HTTP responses anew. A version mismatch is reported
 in the result; a failed HTTP request or malformed input exits nonzero without a result.
-Use an external client to handle pagination or authentication unsupported by sql-pipe,
-then pass its structured output through stdin.
+For paginated JSON APIs, a named source with `pagination: link` follows same-origin
+HTTP `Link` header `rel="next"` targets and appends every page to one table; use an
+external client for any other pagination or authentication flow, then pass its
+structured output through stdin.
+
+**Weekly CI failure rates from the GitHub Actions API**
+
+The workflow-runs endpoint returns at most 100 runs per page, so a two-week view
+needs Link pagination. A reusable catalog entry does the fetching; update the
+`created` range in the URL per run:
+
+```yaml
+ci.runs:
+  location: 'https://api.github.com/repos/vmvarela/sql-pipe/actions/workflows/ci.yml/runs?created=2026-12-14..2026-12-27&per_page=100'
+  format: json
+  json_path: workflow_runs
+  pagination: link
+```
+
+```sh
+$ sql-pipe --sources sources.yaml @ci.runs \
+    "SELECT date(created_at, 'weekday 0', '-6 days') AS week,
+            COUNT(*) AS runs,
+            SUM(conclusion = 'failure') AS failures,
+            ROUND(100.0 * SUM(conclusion = 'failure') / COUNT(*), 1) AS failure_pct
+     FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY updated_at DESC, rowid DESC) AS rn
+           FROM ci_runs)
+     WHERE rn = 1 AND conclusion IN ('success', 'failure')
+     GROUP BY week ORDER BY week"
+2026-12-14,17,1,5.9
+2026-12-21,90,7,7.8
+```
+
+The subquery keeps only the latest observation per run id (by `updated_at`, with
+insertion order breaking ties), so a run repeated across
+pages is counted and rated exactly once. This replaces the equivalent
+`gh api --paginate --jq '.workflow_runs[]' | sql-pipe -I ndjson` pipeline: same
+number of requests (one per page), with the shell pipe and the `jq` step removed.
+
+Reading only the first page (100 runs) would miss the earlier week's
+only failure and report 0.0% instead of 5.9%. Add `headers_file` to the entry for
+authenticated requests. Pagination shares one 30-second deadline, one cumulative
+byte and row budget, and at most 100 pages; a failure on any page aborts the source
+without partial rows. A Link chain reads a changing API over time, so the result is
+not a consistent point-in-time snapshot.
 
 **Repository hotspots: which files change the most**
 

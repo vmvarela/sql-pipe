@@ -110,6 +110,8 @@ pub fn queryJson(allocator: std.mem.Allocator, io: std.Io, source: Source, sql: 
         .url => |url| blk: {
             var status: ?u16 = null;
             const fetched = try http.fetchUrl(allocator, io, url, options.headers, options.max_body_size, &status);
+            if (fetched.next_link) |owned| allocator.free(owned);
+            allocator.free(fetched.final_url);
             break :blk fetched.body;
         },
     };

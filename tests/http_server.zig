@@ -1,5 +1,7 @@
 const std = @import("std");
 
+var server_port: u16 = 0;
+
 pub fn main(init: std.process.Init.Minimal) !void {
     var io_threaded = std.Io.Threaded.init_single_threaded;
     const io = io_threaded.io();
@@ -11,7 +13,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const address = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
     var server = try std.Io.net.IpAddress.listen(&address, io, .{});
     defer server.deinit(io);
-    try writePortFile(io, args[1], server.socket.address.getPort());
+    server_port = server.socket.address.getPort();
+    try writePortFile(io, args[1], server_port);
     var redirect_target_hits: usize = 0;
 
     while (true) {
@@ -89,6 +92,38 @@ fn serve(io: std.Io, stream: std.Io.net.Stream, redirect_target_hits: *usize) !v
         "text/csv",
         "name\nAda\n",
     );
+    if (std.mem.eql(u8, path, "/pages/1")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"},{\"id\":2,\"name\":\"Lin\"}]", "</pages/2>; rel=\"next\", </pages/1>; rel=\"prev\"");
+    if (std.mem.eql(u8, path, "/pages/2")) return respond(&writer.interface, "200 OK", "application/json", "[{\"id\":3,\"name\":\"Max\"}]");
+    if (std.mem.eql(u8, path, "/pages-fail/1")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", "</pages-fail/2>; rel=\"next\"");
+    if (std.mem.eql(u8, path, "/pages-fail/2")) return respond(&writer.interface, "500 Internal Server Error", "text/plain", "boom\n");
+    if (std.mem.eql(u8, path, "/pages-partial/1")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", "</pages-partial/2>; rel=\"next\"");
+    if (std.mem.eql(u8, path, "/pages-partial/2")) return respond(&writer.interface, "206 Partial Content", "application/json", "[{\"id\":2,\"name\":\"Lin\"}]");
+    if (std.mem.eql(u8, path, "/pages-loop")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", "</pages-loop>; rel=\"next\"");
+    if (std.mem.eql(u8, path, "/pages-malformed")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", "not-a-link");
+    if (std.mem.eql(u8, path, "/pages-cross")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", "<http://127.0.0.1:9/pages/2>; rel=\"next\"");
+    if (std.mem.eql(u8, path, "/pages-empty/1")) return respondLink(&writer.interface, "200 OK", "application/json", "[]", "</pages-empty/2>; rel=\"next\"");
+    if (std.mem.eql(u8, path, "/pages-empty/2")) return respond(&writer.interface, "200 OK", "application/json", "[{\"id\":9,\"name\":\"Zoe\"}]");
+    if (std.mem.startsWith(u8, path, "/pages-chain/")) {
+        const n = std.fmt.parseUnsigned(u32, path[13..], 10) catch return respond(&writer.interface, "400 Bad Request", "text/plain", "");
+        var link: [48]u8 = undefined;
+        const link_value = if (n < 200) try std.fmt.bufPrint(&link, "</pages-chain/{d}>; rel=\"next\"", .{n + 1}) else null;
+        return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", link_value);
+    }
+    if (std.mem.eql(u8, path, "/pages-emptybody/1")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", "</pages-emptybody/2>; rel=\"next\"");
+    if (std.mem.eql(u8, path, "/pages-emptybody/2")) return respond(&writer.interface, "200 OK", "application/json", "");
+    if (std.mem.eql(u8, path, "/pages-redirect/1")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", "</pages-hop>; rel=\"next\"");
+    if (std.mem.eql(u8, path, "/pages-hop")) return redirect(&writer.interface, "/pages/2");
+    if (std.mem.eql(u8, path, "/pages-auth/1")) return respondLink(&writer.interface, if (saw_x_test and saw_x_other) "200 OK" else "401 Unauthorized", "application/json", "[{\"id\":1}]", "</pages-auth/2>; rel=\"next\"");
+    if (std.mem.eql(u8, path, "/pages-auth/2")) return respond(&writer.interface, if (saw_x_test and saw_x_other) "200 OK" else "401 Unauthorized", "application/json", "[{\"id\":2}]");
+    if (std.mem.eql(u8, path, "/pages-ext/1")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1}]", "</pages/1>; rel=\"http://example.net/relation/other\", </pages-ext/2>; rel=\"next\"");
+    if (std.mem.eql(u8, path, "/pages-ext/2")) return respond(&writer.interface, "200 OK", "application/json", "[{\"id\":2}]");
+    if (std.mem.eql(u8, path, "/pages-uppercase/1")) {
+        var link: [96]u8 = undefined;
+        const link_value = try std.fmt.bufPrint(&link, "<HTTP://127.0.0.1:{d}/pages/2>; rel=\"next\"", .{server_port});
+        return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1}]", link_value);
+    }
+    if (std.mem.eql(u8, path, "/ci/1")) return respondCi(&writer.interface, 1, 100, "</ci/2>; rel=\"next\"");
+    if (std.mem.eql(u8, path, "/ci/2")) return respondCi(&writer.interface, 101, 7, null);
     if (std.mem.eql(u8, path, "/redirect")) return redirect(&writer.interface, "/csv");
     if (std.mem.eql(u8, path, "/redirect-with-header")) return redirect(&writer.interface, "/redirect-target");
     if (std.mem.eql(u8, path, "/redirect-target")) {
@@ -135,6 +170,41 @@ fn requestPath(line: []const u8) ?[]const u8 {
     const start = std.mem.indexOfScalar(u8, line, ' ') orelse return null;
     const end = std.mem.indexOfScalarPos(u8, line, start + 1, ' ') orelse return null;
     return line[start + 1 .. end];
+}
+
+fn respondLink(writer: *std.Io.Writer, status: []const u8, content_type: []const u8, body: []const u8, link: ?[]const u8) !void {
+    try writer.print("HTTP/1.1 {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\n", .{ status, content_type, body.len });
+    if (link) |value| try writer.print("Link: {s}\r\n", .{value});
+    try writer.print("Connection: close\r\n\r\n{s}", .{body});
+    try writer.flush();
+}
+
+/// Two synthetic CI weeks matching the #300 pilot's real page split:
+/// ids 1-10 and 101-107 on 2026-12-15 (id 101 failed), ids 11-100 on
+/// 2026-12-22 (ids 11-17 failed). Page 1 (ids 1-100) therefore holds ten
+/// earlier-week runs with no failure plus all 90 current-week runs; the
+/// earlier week's only failure arrives on page 2, as with GitHub.
+fn respondCi(writer: *std.Io.Writer, first_id: u32, count: u32, link: ?[]const u8) !void {
+    const row = struct {
+        fn format(buf: []u8, id: u32) []const u8 {
+            const day: []const u8 = if (id <= 10 or id >= 101) "2026-12-15T00:00:00Z" else "2026-12-22T00:00:00Z";
+            const conclusion: []const u8 = if (id == 101 or (id >= 11 and id <= 17)) "failure" else "success";
+            return std.fmt.bufPrint(buf, "{{\"id\":{d},\"name\":\"CI\",\"conclusion\":\"{s}\",\"created_at\":\"{s}\",\"updated_at\":\"{s}\"}}", .{ id, conclusion, day, day }) catch unreachable;
+        }
+    };
+    var total: usize = "{\"workflow_runs\":[]}".len + count - 1;
+    var buf: [160]u8 = undefined;
+    for (0..count) |i| total += row.format(&buf, first_id + @as(u32, @intCast(i))).len;
+
+    try writer.print("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {d}\r\n", .{total});
+    if (link) |value| try writer.print("Link: {s}\r\n", .{value});
+    try writer.print("Connection: close\r\n\r\n{{\"workflow_runs\":[", .{});
+    for (0..count) |i| {
+        if (i > 0) try writer.writeByte(',');
+        try writer.writeAll(row.format(&buf, first_id + @as(u32, @intCast(i))));
+    }
+    try writer.writeAll("]}");
+    try writer.flush();
 }
 
 fn redirect(writer: *std.Io.Writer, location: []const u8) !void {

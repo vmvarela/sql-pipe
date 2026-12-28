@@ -288,11 +288,7 @@ pub fn loadJsonInput(
     defer allocator.free(buf);
 
     return tryLoadJson(allocator, buf, db, table_name, max_rows, json_path, stderr_writer) catch |err|
-        sqlite_helpers.exitWithError(switch (err) {
-            error.RowLimitExceeded => .usage,
-            error.SqlFailed => .sql_error,
-            else => .csv_error,
-        });
+        sqlite_helpers.exitWithError(pageErrorCode(err));
 }
 
 fn invalidJson(comptime message: []const u8, writer: *std.Io.Writer, args: anytype) error{InvalidJson} {
@@ -311,6 +307,8 @@ fn allocationFailed(writer: *std.Io.Writer) error{OutOfMemory} {
 }
 
 // Shared JSON loading path. Callers own the database; a failed load leaves no table.
+// Single-response wrapper over JsonAppender: an empty buffer stays a 0-row
+// result here (unlike a paginated page, where it signals truncation).
 pub fn tryLoadJson(
     allocator: std.mem.Allocator,
     buf: []const u8,
@@ -321,54 +319,151 @@ pub fn tryLoadJson(
     stderr_writer: *std.Io.Writer,
 ) error{ InvalidJson, RowLimitExceeded, OutOfMemory, SqlFailed }!usize {
     if (buf.len == 0) return 0;
-
-    var parsed = std.json.parseFromSlice(std.json.Value, allocator, buf, .{}) catch |err| {
-        sqlite_helpers.reportError("failed to parse JSON input", stderr_writer, .{});
-        return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidJson;
-    };
-    defer parsed.deinit();
-
-    const fj = try tryFirstJsonObject(&parsed.value, json_path, stderr_writer);
-    const first_obj = fj.first_obj orelse return 0;
-    const cols = first_obj.keys();
-    if (cols.len == 0) return invalidJson("first JSON object has no keys", stderr_writer, .{});
-
-    if (c.sqlite3_exec(db, "SAVEPOINT input", null, null, null) != c.SQLITE_OK)
-        return sqlFailed(db, stderr_writer);
-    errdefer {
-        _ = c.sqlite3_exec(db, "ROLLBACK TO input", null, null, null);
-        _ = c.sqlite3_exec(db, "RELEASE input", null, null, null);
-    }
-
-    sqlite_helpers.tryCreateTable(allocator, db, table_name, cols, null) catch |err| switch (err) {
-        error.OutOfMemory => return allocationFailed(stderr_writer),
-        error.SqlFailed => return sqlFailed(db, stderr_writer),
-    };
-    const stmt = sqlite_helpers.tryPrepareInsertStmt(allocator, db, table_name, cols.len) catch |err| switch (err) {
-        error.OutOfMemory => return allocationFailed(stderr_writer),
-        error.SqlFailed => return sqlFailed(db, stderr_writer),
-    };
-    defer _ = c.sqlite3_finalize(stmt);
-
-    for (fj.rows, 1..) |item, row| {
-        const obj = switch (item) {
-            .object => |o| o,
-            else => return invalidJson("JSON array element is not an object", stderr_writer, .{}),
-        };
-        if (max_rows) |limit| if (row > limit) {
-            sqlite_helpers.reportError("input exceeds --max-rows limit ({d} rows)", stderr_writer, .{limit});
-            return error.RowLimitExceeded;
-        };
-        insertRowFromJson(allocator, stmt, cols, obj) catch |err| switch (err) {
-            error.OutOfMemory => return allocationFailed(stderr_writer),
-            else => return sqlFailed(db, stderr_writer),
-        };
-    }
-
-    if (c.sqlite3_exec(db, "RELEASE input", null, null, null) != c.SQLITE_OK)
-        return sqlFailed(db, stderr_writer);
-    return fj.rows.len;
+    var appender = JsonAppender.init(allocator, db, table_name, max_rows, json_path, stderr_writer);
+    errdefer appender.rollback();
+    const rows = try appender.appendPage(buf);
+    try appender.commit();
+    return rows;
 }
+
+pub const JsonPageError = error{ InvalidJson, RowLimitExceeded, OutOfMemory, SqlFailed };
+
+/// One exit-code mapping for every JSON load failure (single-response and
+/// paginated alike): limit violations are usage errors, SQL failures keep
+/// sqlite's code, everything else is a CSV/parse error.
+pub fn pageErrorCode(err: JsonPageError) ExitCode {
+    return switch (err) {
+        error.RowLimitExceeded => .usage,
+        error.SqlFailed => .sql_error,
+        else => .csv_error,
+    };
+}
+
+/// Multi-page JSON loader for HTTP Link pagination: every page contributes
+/// rows to one table whose schema comes from the first non-empty page.
+/// Pages are inserted under a single `input` savepoint; commit() releases
+/// it, rollback() (or deinit before commit) undoes every page. A page with
+/// no rows creates nothing, so a trailing empty page is harmless.
+pub const JsonAppender = struct {
+    allocator: std.mem.Allocator,
+    db: *c.sqlite3,
+    table_name: []const u8,
+    max_rows: ?usize,
+    json_path: ?[]const u8,
+    stderr_writer: *std.Io.Writer,
+    cols: ?[][]u8 = null,
+    stmt: ?*c.sqlite3_stmt = null,
+    savepoint_active: bool = false,
+    committed: bool = false,
+    inserted: usize = 0,
+
+    pub fn init(allocator: std.mem.Allocator, db: *c.sqlite3, table_name: []const u8, max_rows: ?usize, json_path: ?[]const u8, stderr_writer: *std.Io.Writer) JsonAppender {
+        return .{ .allocator = allocator, .db = db, .table_name = table_name, .max_rows = max_rows, .json_path = json_path, .stderr_writer = stderr_writer };
+    }
+
+    pub fn appendPage(self: *JsonAppender, buf: []const u8) JsonPageError!usize {
+        // A zero-length page is a truncation, not an empty result set: fail
+        // instead of silently committing a partial import. `[]` is fine.
+        if (buf.len == 0) return invalidJson("empty JSON page", self.stderr_writer, .{});
+        var parsed = std.json.parseFromSlice(std.json.Value, self.allocator, buf, .{}) catch |err| {
+            sqlite_helpers.reportError("failed to parse JSON input", self.stderr_writer, .{});
+            return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidJson;
+        };
+        defer parsed.deinit();
+
+        const fj = try tryFirstJsonObject(&parsed.value, self.json_path, self.stderr_writer);
+        const first_obj = fj.first_obj orelse return 0;
+
+        if (self.cols == null) {
+            const page_cols = first_obj.keys();
+            if (page_cols.len == 0) return invalidJson("first JSON object has no keys", self.stderr_writer, .{});
+            if (c.sqlite3_exec(self.db, "SAVEPOINT input", null, null, null) != c.SQLITE_OK)
+                return sqlFailed(self.db, self.stderr_writer);
+            self.savepoint_active = true;
+            errdefer self.rollback();
+            sqlite_helpers.tryCreateTable(self.allocator, self.db, self.table_name, page_cols, null) catch |err| switch (err) {
+                error.OutOfMemory => return allocationFailed(self.stderr_writer),
+                error.SqlFailed => return sqlFailed(self.db, self.stderr_writer),
+            };
+            self.stmt = sqlite_helpers.tryPrepareInsertStmt(self.allocator, self.db, self.table_name, page_cols.len) catch |err| switch (err) {
+                error.OutOfMemory => return allocationFailed(self.stderr_writer),
+                error.SqlFailed => return sqlFailed(self.db, self.stderr_writer),
+            };
+            // Columns must outlive this page's parsed document.
+            const duped = self.allocator.alloc([]u8, page_cols.len) catch return allocationFailed(self.stderr_writer);
+            var duped_count: usize = 0;
+            errdefer {
+                for (duped[0..duped_count]) |col| self.allocator.free(col);
+                self.allocator.free(duped);
+            }
+            for (page_cols, 0..) |col, i| {
+                duped[i] = self.allocator.dupe(u8, col) catch return allocationFailed(self.stderr_writer);
+                duped_count += 1;
+            }
+            self.cols = duped;
+        }
+
+        const cols: []const []const u8 = @ptrCast(self.cols.?);
+        for (fj.rows) |item| {
+            const obj = switch (item) {
+                .object => |o| o,
+                else => return invalidJson("JSON array element is not an object", self.stderr_writer, .{}),
+            };
+            if (self.max_rows) |limit| if (self.inserted + 1 > limit) {
+                sqlite_helpers.reportError("input exceeds --max-rows limit ({d} rows)", self.stderr_writer, .{limit});
+                return error.RowLimitExceeded;
+            };
+            insertRowFromJson(self.allocator, self.stmt.?, cols, obj) catch |err| switch (err) {
+                error.OutOfMemory => return allocationFailed(self.stderr_writer),
+                else => return sqlFailed(self.db, self.stderr_writer),
+            };
+            self.inserted += 1;
+        }
+        return fj.rows.len;
+    }
+
+    pub fn commit(self: *JsonAppender) JsonPageError!void {
+        if (self.stmt) |stmt| {
+            _ = c.sqlite3_finalize(stmt);
+            self.stmt = null;
+        }
+        if (self.cols) |cols| {
+            for (cols) |col| self.allocator.free(col);
+            self.allocator.free(cols);
+            self.cols = null;
+        }
+        if (self.savepoint_active) {
+            // Only clear the flag after a successful RELEASE, so a failed
+            // commit can still be rolled back by the caller.
+            if (c.sqlite3_exec(self.db, "RELEASE input", null, null, null) != c.SQLITE_OK)
+                return sqlFailed(self.db, self.stderr_writer);
+            self.savepoint_active = false;
+        }
+        self.committed = true;
+    }
+
+    pub fn rollback(self: *JsonAppender) void {
+        if (self.committed) return;
+        if (self.stmt) |stmt| {
+            _ = c.sqlite3_finalize(stmt);
+            self.stmt = null;
+        }
+        if (self.savepoint_active) {
+            _ = c.sqlite3_exec(self.db, "ROLLBACK TO input", null, null, null);
+            _ = c.sqlite3_exec(self.db, "RELEASE input", null, null, null);
+            self.savepoint_active = false;
+        }
+        if (self.cols) |cols| {
+            for (cols) |col| self.allocator.free(col);
+            self.allocator.free(cols);
+            self.cols = null;
+        }
+    }
+
+    pub fn deinit(self: *JsonAppender) void {
+        self.rollback();
+    }
+};
 
 /// loadNdjsonInput(allocator, reader, db, table_name, max_rows, stderr_writer) → usize
 ///

@@ -88,6 +88,64 @@ api.bad:
 api.private:
   location: $base/headers
   headers_file: private.headers
+api.pages:
+  location: $base/pages/1
+  format: json
+  pagination: link
+api.pages_fail:
+  location: $base/pages-fail/1
+  format: json
+  pagination: link
+api.pages_partial:
+  location: $base/pages-partial/1
+  format: json
+  pagination: link
+api.pages_loop:
+  location: $base/pages-loop
+  format: json
+  pagination: link
+api.pages_malformed:
+  location: $base/pages-malformed
+  format: json
+  pagination: link
+api.pages_cross:
+  location: $base/pages-cross
+  format: json
+  pagination: link
+api.pages_empty:
+  location: $base/pages-empty/1
+  format: json
+  pagination: link
+api.pages_chain:
+  location: $base/pages-chain/0
+  format: json
+  pagination: link
+api.pages_emptybody:
+  location: $base/pages-emptybody/1
+  format: json
+  pagination: link
+api.pages_redirect:
+  location: $base/pages-redirect/1
+  format: json
+  pagination: link
+api.pages_auth:
+  location: $base/pages-auth/1
+  format: json
+  headers_file: private.headers
+  pagination: link
+api.pages_ext:
+  location: $base/pages-ext/1
+  format: json
+  pagination: link
+api.pages_uppercase:
+  location: $base/pages-uppercase/1
+  format: json
+  pagination: link
+ci.runs:
+  location: $base/ci/1
+  format: json
+  json_path: workflow_runs
+  pagination: link
 CATALOG
 printf 'X-Test: one\nX-Other: two\n' > "$dir/private.headers"
 [ "$("$bin" --sources "$dir/sources.yaml" @api.private 'SELECT name FROM api_private')" = Ada ]
@@ -99,6 +157,56 @@ printf 'X-Test: one\nX-Other: two\n' > "$dir/private.headers"
 [ "$("$bin" --sources "$dir/sources.yaml" @api.nested_users @api.orders @local.items \
     'SELECT name, total, label FROM api_nested_users JOIN api_orders USING (id) JOIN local_items USING (id)')" = Ada,42,Local ]
 [ "$("$bin" --sources "$dir/sources.yaml" --inspect columns @local.items)" = $'id\nlabel' ]
+# Link pagination (#300): two pages appended to one table, relative next resolved.
+[ "$("$bin" --sources "$dir/sources.yaml" @api.pages 'SELECT count(*) FROM api_pages')" = 3 ]
+[ "$("$bin" --sources "$dir/sources.yaml" @api.pages 'SELECT max(id) FROM api_pages')" = 3 ]
+[ "$("$bin" --sources "$dir/sources.yaml" @api.pages_empty 'SELECT name FROM api_pages_empty')" = Zoe ]
+[ "$("$bin" --url "$base/pages/1" -I json 'SELECT count(*) FROM url0')" = 2 ]
+# headers_file credentials are sent on every page; absolute-URI extension
+# relations are valid but never followed; scheme matching ignores case.
+[ "$("$bin" --sources "$dir/sources.yaml" @api.pages_auth 'SELECT count(*) FROM api_pages_auth')" = 2 ]
+[ "$("$bin" --sources "$dir/sources.yaml" @api.pages_ext 'SELECT count(*) FROM api_pages_ext')" = 2 ]
+[ "$("$bin" --sources "$dir/sources.yaml" @api.pages_uppercase 'SELECT max(id) FROM api_pages_uppercase')" = 3 ]
+# Dedupe by run id first (latest observation wins) so a run repeated
+# across pages is counted and rated exactly once.
+ci_sql="SELECT date(created_at, 'weekday 0', '-6 days') AS week, COUNT(*), SUM(conclusion = 'failure'), ROUND(100.0 * SUM(conclusion = 'failure') / COUNT(*), 1) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY updated_at DESC, rowid DESC) AS rn FROM ci_runs) WHERE rn = 1 AND conclusion IN ('success', 'failure') GROUP BY week ORDER BY week"
+[ "$("$bin" --sources "$dir/sources.yaml" @ci.runs "$ci_sql")" = $'2026-12-14,17,1,5.9\n2026-12-21,90,7,7.8' ]
+ci_sql_url0="SELECT date(created_at, 'weekday 0', '-6 days') AS week, COUNT(*), SUM(conclusion = 'failure'), ROUND(100.0 * SUM(conclusion = 'failure') / COUNT(*), 1) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY updated_at DESC, rowid DESC) AS rn FROM url0) WHERE rn = 1 AND conclusion IN ('success', 'failure') GROUP BY week ORDER BY week"
+[ "$("$bin" --url "$base/ci/1" --json-path workflow_runs "$ci_sql_url0")" = $'2026-12-14,10,0,0.0\n2026-12-21,90,7,7.8' ]
+for spec in '@api.pages_fail HTTP 500' '@api.pages_partial HTTP 206' '@api.pages_loop pagination loop' \
+        '@api.pages_malformed malformed Link header' '@api.pages_cross crosses origin' \
+        '@api.pages_redirect HTTP 302' \
+        '@api.pages_chain exceeds maximum of 100 pages'; do
+    ref=${spec%% *}; message=${spec#* }
+    status=0
+    "$bin" --sources "$dir/sources.yaml" "$ref" 'SELECT 1' > "$dir/result" 2> "$err_file" || status=$?
+    [ "$status" -eq 1 ]
+    [ ! -s "$dir/result" ]
+    grep -q -- "$message" "$err_file"
+done
+# A zero-length page is a parse failure (exit 2), like invalid JSON.
+status=0
+"$bin" --sources "$dir/sources.yaml" @api.pages_emptybody 'SELECT 1' > "$dir/result" 2> "$err_file" || status=$?
+[ "$status" -eq 2 ]
+[ ! -s "$dir/result" ]
+grep -q 'empty JSON page' "$err_file"
+status=0
+"$bin" --sources "$dir/sources.yaml" --max-rows 2 @api.pages 'SELECT 1' > "$dir/result" 2> "$err_file" || status=$?
+[ "$status" -eq 1 ]
+grep -q -- '--max-rows limit' "$err_file"
+status=0
+"$bin" --sources "$dir/sources.yaml" --max-body-size 50 @api.pages 'SELECT 1' > "$dir/result" 2> "$err_file" || status=$?
+[ "$status" -eq 1 ]
+[ ! -s "$dir/result" ]
+printf 'x:\n  location: %s/pages/1\n  format: json\n  pagination: cursor\n' "$base" > "$dir/bad-cursor.yaml"
+printf 'x:\n  location: %s/pages/1\n  pagination: link\n' "$base" > "$dir/bad-noformat.yaml"
+printf 'x:\n  location: labels.csv\n  format: json\n  pagination: link\n' > "$dir/bad-local.yaml"
+for bad in bad-cursor bad-noformat bad-local; do
+    status=0
+    "$bin" --sources "$dir/$bad.yaml" @x 'SELECT 1' > "$dir/result" 2> "$err_file" || status=$?
+    [ "$status" -eq 1 ]
+    grep -q 'invalid --sources catalog' "$err_file"
+done
 rm "$dir/private.headers"
 for ref in @absent @api.bad @api.private; do
     status=0
@@ -145,6 +253,20 @@ status=0
 "${saved[@]}" --output "$report" --sources "$dir/sources.yaml" @api.users @api.bad 'SELECT 1' 2>"$err_file" || status=$?
 [ "$status" -eq 1 ]
 grep -q 'HTTP 404' "$err_file"
+[ "$(cat "$report")" = previous ]
+[ ! -e "$dir/data.db-journal" ]
+[ "$("${saved[@]}" "SELECT name FROM sqlite_master WHERE type = 'table'")" = existing ]
+status=0
+"${saved[@]}" --output "$report" --sources "$dir/sources.yaml" @api.pages_fail 'SELECT 1' 2>"$err_file" || status=$?
+[ "$status" -eq 1 ]
+grep -q 'HTTP 500' "$err_file"
+[ "$(cat "$report")" = previous ]
+[ ! -e "$dir/data.db-journal" ]
+[ "$("${saved[@]}" "SELECT name FROM sqlite_master WHERE type = 'table'")" = existing ]
+status=0
+"${saved[@]}" --output "$report" --sources "$dir/sources.yaml" @api.pages_emptybody 'SELECT 1' 2>"$err_file" || status=$?
+[ "$status" -eq 2 ]
+grep -q 'empty JSON page' "$err_file"
 [ "$(cat "$report")" = previous ]
 [ ! -e "$dir/data.db-journal" ]
 [ "$("${saved[@]}" "SELECT name FROM sqlite_master WHERE type = 'table'")" = existing ]
