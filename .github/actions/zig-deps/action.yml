@@ -33,6 +33,8 @@ runs:
       if: inputs.mode == 'propose'
       id: propose
       shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
       working-directory: ${{ github.workspace }}
       run: |
         set -o pipefail
