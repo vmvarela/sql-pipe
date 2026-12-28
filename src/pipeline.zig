@@ -121,6 +121,15 @@ fn loadPaginatedSource(
         }
     };
 
+    // Expand @header files once: re-reading per page would exhaust one-shot
+    // sources such as an inherited /dev/fd/3 pipe after the first page.
+    const expanded_headers = http_mod.expandHeaderFiles(allocator, io, url_input.headers) catch |err|
+        pageFatal.fetch(&appender, err, url_input.url, url_input.table_name, null, stderr_writer);
+    defer {
+        for (expanded_headers) |owned| allocator.free(owned);
+        allocator.free(expanded_headers);
+    }
+
     const deadline_start = std.Io.Timestamp.now(io, .awake);
     var remaining_body: usize = parsed.max_body_size;
     var current: []u8 = allocator.dupe(u8, url_input.url) catch pageFatal.call(&appender, "out of memory", stderr_writer, .usage, .{});
@@ -150,7 +159,7 @@ fn loadPaginatedSource(
             pageFatal.call(&appender, "paginated source '{s}' exceeds --max-body-size limit ({d} bytes)", stderr_writer, .usage, .{ url_input.table_name, parsed.max_body_size });
 
         var http_status: ?u16 = null;
-        const fetch_result = http_mod.fetchUrlTimed(allocator, io, current, url_input.headers, remaining_body, timeout_ns, true, &http_status) catch |err|
+        const fetch_result = http_mod.fetchUrlTimed(allocator, io, current, expanded_headers, remaining_body, timeout_ns, true, &http_status) catch |err|
             pageFatal.fetch(&appender, err, url_input.url, url_input.table_name, http_status, stderr_writer);
         remaining_body -= fetch_result.body.len;
 

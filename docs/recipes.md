@@ -75,7 +75,7 @@ $ sql-pipe --sources sources.yaml @ci.runs \
             COUNT(*) AS runs,
             SUM(conclusion = 'failure') AS failures,
             ROUND(100.0 * SUM(conclusion = 'failure') / COUNT(*), 1) AS failure_pct
-     FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY created_at DESC) AS rn
+     FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY updated_at DESC, rowid DESC) AS rn
            FROM ci_runs)
      WHERE rn = 1 AND conclusion IN ('success', 'failure')
      GROUP BY week ORDER BY week"
@@ -83,7 +83,8 @@ $ sql-pipe --sources sources.yaml @ci.runs \
 2026-12-21,90,7,7.8
 ```
 
-The subquery keeps only the latest observation per run id, so a run repeated across
+The subquery keeps only the latest observation per run id (by `updated_at`, with
+insertion order breaking ties), so a run repeated across
 pages is counted and rated exactly once. This replaces the equivalent
 `gh api --paginate --jq '.workflow_runs[]' | sql-pipe -I ndjson` pipeline: same
 number of requests (one per page), with the shell pipe and the `jq` step removed.

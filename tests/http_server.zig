@@ -93,6 +93,8 @@ fn serve(io: std.Io, stream: std.Io.net.Stream, redirect_target_hits: *usize) !v
     if (std.mem.eql(u8, path, "/pages/2")) return respond(&writer.interface, "200 OK", "application/json", "[{\"id\":3,\"name\":\"Max\"}]");
     if (std.mem.eql(u8, path, "/pages-fail/1")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", "</pages-fail/2>; rel=\"next\"");
     if (std.mem.eql(u8, path, "/pages-fail/2")) return respond(&writer.interface, "500 Internal Server Error", "text/plain", "boom\n");
+    if (std.mem.eql(u8, path, "/pages-partial/1")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", "</pages-partial/2>; rel=\"next\"");
+    if (std.mem.eql(u8, path, "/pages-partial/2")) return respond(&writer.interface, "206 Partial Content", "application/json", "[{\"id\":2,\"name\":\"Lin\"}]");
     if (std.mem.eql(u8, path, "/pages-loop")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", "</pages-loop>; rel=\"next\"");
     if (std.mem.eql(u8, path, "/pages-malformed")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", "not-a-link");
     if (std.mem.eql(u8, path, "/pages-cross")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", "<http://127.0.0.1:9/pages/2>; rel=\"next\"");
@@ -175,7 +177,7 @@ fn respondCi(writer: *std.Io.Writer, first_id: u32, count: u32, link: ?[]const u
         fn format(buf: []u8, id: u32) []const u8 {
             const day: []const u8 = if (id <= 10 or id >= 101) "2026-12-15T00:00:00Z" else "2026-12-22T00:00:00Z";
             const conclusion: []const u8 = if (id == 101 or (id >= 11 and id <= 17)) "failure" else "success";
-            return std.fmt.bufPrint(buf, "{{\"id\":{d},\"name\":\"CI\",\"conclusion\":\"{s}\",\"created_at\":\"{s}\"}}", .{ id, conclusion, day }) catch unreachable;
+            return std.fmt.bufPrint(buf, "{{\"id\":{d},\"name\":\"CI\",\"conclusion\":\"{s}\",\"created_at\":\"{s}\",\"updated_at\":\"{s}\"}}", .{ id, conclusion, day, day }) catch unreachable;
         }
     };
     var total: usize = "{\"workflow_runs\":[]}".len + count - 1;

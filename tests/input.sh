@@ -96,6 +96,10 @@ api.pages_fail:
   location: $base/pages-fail/1
   format: json
   pagination: link
+api.pages_partial:
+  location: $base/pages-partial/1
+  format: json
+  pagination: link
 api.pages_loop:
   location: $base/pages-loop
   format: json
@@ -147,11 +151,11 @@ printf 'X-Test: one\nX-Other: two\n' > "$dir/private.headers"
 [ "$("$bin" --url "$base/pages/1" -I json 'SELECT count(*) FROM url0')" = 2 ]
 # Dedupe by run id first (latest observation wins) so a run repeated
 # across pages is counted and rated exactly once.
-ci_sql="SELECT date(created_at, 'weekday 0', '-6 days') AS week, COUNT(*), SUM(conclusion = 'failure'), ROUND(100.0 * SUM(conclusion = 'failure') / COUNT(*), 1) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY created_at DESC) AS rn FROM ci_runs) WHERE rn = 1 AND conclusion IN ('success', 'failure') GROUP BY week ORDER BY week"
+ci_sql="SELECT date(created_at, 'weekday 0', '-6 days') AS week, COUNT(*), SUM(conclusion = 'failure'), ROUND(100.0 * SUM(conclusion = 'failure') / COUNT(*), 1) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY updated_at DESC, rowid DESC) AS rn FROM ci_runs) WHERE rn = 1 AND conclusion IN ('success', 'failure') GROUP BY week ORDER BY week"
 [ "$("$bin" --sources "$dir/sources.yaml" @ci.runs "$ci_sql")" = $'2026-12-14,17,1,5.9\n2026-12-21,90,7,7.8' ]
-ci_sql_url0="SELECT date(created_at, 'weekday 0', '-6 days') AS week, COUNT(*), SUM(conclusion = 'failure'), ROUND(100.0 * SUM(conclusion = 'failure') / COUNT(*), 1) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY created_at DESC) AS rn FROM url0) WHERE rn = 1 AND conclusion IN ('success', 'failure') GROUP BY week ORDER BY week"
+ci_sql_url0="SELECT date(created_at, 'weekday 0', '-6 days') AS week, COUNT(*), SUM(conclusion = 'failure'), ROUND(100.0 * SUM(conclusion = 'failure') / COUNT(*), 1) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY updated_at DESC, rowid DESC) AS rn FROM url0) WHERE rn = 1 AND conclusion IN ('success', 'failure') GROUP BY week ORDER BY week"
 [ "$("$bin" --url "$base/ci/1" --json-path workflow_runs "$ci_sql_url0")" = $'2026-12-14,10,0,0.0\n2026-12-21,90,7,7.8' ]
-for spec in '@api.pages_fail HTTP 500' '@api.pages_loop pagination loop' \
+for spec in '@api.pages_fail HTTP 500' '@api.pages_partial HTTP 206' '@api.pages_loop pagination loop' \
         '@api.pages_malformed malformed Link header' '@api.pages_cross crosses origin' \
         '@api.pages_redirect HTTP 302' \
         '@api.pages_chain exceeds maximum of 100 pages'; do
