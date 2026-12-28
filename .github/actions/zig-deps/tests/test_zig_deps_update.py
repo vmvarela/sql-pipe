@@ -1,8 +1,10 @@
 import importlib.util
+import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+from urllib.request import HTTPRedirectHandler
 
 SPEC = importlib.util.spec_from_file_location("updater", Path(__file__).resolve().parents[1] / "zig-deps-update.py")
 updater = importlib.util.module_from_spec(SPEC)
@@ -10,6 +12,25 @@ SPEC.loader.exec_module(updater)
 
 
 class DependencyUpdates(unittest.TestCase):
+    def test_token_scoped_to_initial_https_api_request(self):
+        for url, authenticated in (
+            ("https://api.github.com/repos/example/lib/releases/latest", True),
+            ("https://github.com/example/lib/archive.tar.gz", False),
+            ("https://api.github.com.example.org/", False),
+            ("http://api.github.com/", False),
+        ):
+            with self.subTest(url=url), patch.dict(os.environ, {"GH_TOKEN": "dummy-token"}), patch.object(updater, "urlopen") as open_url:
+                response = open_url.return_value.__enter__.return_value
+                response.url = "https://api.github.com/"
+                response.read.return_value = b"{}"
+                self.assertEqual(updater.read(url), b"{}")
+                request = open_url.call_args.args[0]
+                self.assertEqual(request.get_header("Authorization"), "Bearer dummy-token" if authenticated else None)
+                if authenticated:
+                    for destination in ("https://example.org/", "http://api.github.com/", "https://api.github.com/other"):
+                        redirected = HTTPRedirectHandler().redirect_request(request, MagicMock(), 302, "Found", {}, destination)
+                        self.assertFalse(redirected.has_header("Authorization"))
+
     def test_sqlite_metadata(self):
         data = b"PRODUCT,3.55.0,2026/sqlite-amalgamation-3550000.zip,42," + b"a" * 64
         with patch.object(updater, "read", return_value=data):
