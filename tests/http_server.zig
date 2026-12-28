@@ -104,6 +104,10 @@ fn serve(io: std.Io, stream: std.Io.net.Stream, redirect_target_hits: *usize) !v
         const link_value = if (n < 200) try std.fmt.bufPrint(&link, "</pages-chain/{d}>; rel=\"next\"", .{n + 1}) else null;
         return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", link_value);
     }
+    if (std.mem.eql(u8, path, "/pages-emptybody/1")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", "</pages-emptybody/2>; rel=\"next\"");
+    if (std.mem.eql(u8, path, "/pages-emptybody/2")) return respond(&writer.interface, "200 OK", "application/json", "");
+    if (std.mem.eql(u8, path, "/pages-redirect/1")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", "</pages-hop>; rel=\"next\"");
+    if (std.mem.eql(u8, path, "/pages-hop")) return redirect(&writer.interface, "/pages/2");
     if (std.mem.eql(u8, path, "/ci/1")) return respondCi(&writer.interface, 1, 100, "</ci/2>; rel=\"next\"");
     if (std.mem.eql(u8, path, "/ci/2")) return respondCi(&writer.interface, 101, 7, null);
     if (std.mem.eql(u8, path, "/redirect")) return redirect(&writer.interface, "/csv");
@@ -161,14 +165,16 @@ fn respondLink(writer: *std.Io.Writer, status: []const u8, content_type: []const
     try writer.flush();
 }
 
-/// Two synthetic CI weeks matching the #300 pilot: ids 1-17 on 2026-12-15
-/// (id 1 failed), ids 18-107 on 2026-12-22 (ids 18-24 failed). Page 1
-/// carries ids 1-100, page 2 the remaining seven.
+/// Two synthetic CI weeks matching the #300 pilot's real page split:
+/// ids 1-10 and 101-107 on 2026-12-15 (id 101 failed), ids 11-100 on
+/// 2026-12-22 (ids 11-17 failed). Page 1 (ids 1-100) therefore holds ten
+/// earlier-week runs with no failure plus all 90 current-week runs; the
+/// earlier week's only failure arrives on page 2, as with GitHub.
 fn respondCi(writer: *std.Io.Writer, first_id: u32, count: u32, link: ?[]const u8) !void {
     const row = struct {
         fn format(buf: []u8, id: u32) []const u8 {
-            const day: []const u8 = if (id <= 17) "2026-12-15T00:00:00Z" else "2026-12-22T00:00:00Z";
-            const conclusion: []const u8 = if (id == 1 or (id >= 18 and id <= 24)) "failure" else "success";
+            const day: []const u8 = if (id <= 10 or id >= 101) "2026-12-15T00:00:00Z" else "2026-12-22T00:00:00Z";
+            const conclusion: []const u8 = if (id == 101 or (id >= 11 and id <= 17)) "failure" else "success";
             return std.fmt.bufPrint(buf, "{{\"id\":{d},\"name\":\"CI\",\"conclusion\":\"{s}\",\"created_at\":\"{s}\"}}", .{ id, conclusion, day }) catch unreachable;
         }
     };

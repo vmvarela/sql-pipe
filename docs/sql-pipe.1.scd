@@ -129,9 +129,10 @@ OPTIONS
 		*--max-body-size* cumulatively. At most 100 pages are followed
 		under one shared 30-second deadline; repeated links, malformed
 		links, cross-origin targets, and HTTP or parse failures abort
-		the whole source without partial rows. A Link chain reads a
-		changing API over time and is not a consistent point-in-time
-		snapshot. There is no persistent cache.
+		the whole source without partial rows. Paginated entries do
+		not follow redirects. A Link chain reads a changing API over
+		time and is not a consistent point-in-time snapshot. There is
+		no persistent cache.
 
 	*-u, --url* <url>
 		Fetch one HTTP or HTTPS response. Use *NAME=URL* for a custom table

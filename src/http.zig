@@ -84,7 +84,9 @@ pub fn fetchUrlTimed(
     }
     request_headers.shrinkRetainingCapacity(kept);
 
-    const remaining_redirects: usize = if (request_headers.items.len == 0) 5 else 0;
+    // Paginated fetches never follow redirects: a redirect could switch
+    // origin mid-chain, spend uncounted body bytes, or evade loop detection.
+    const remaining_redirects: usize = if (!want_next_link and request_headers.items.len == 0) 5 else 0;
     return fetchWithKite(allocator, url, request_headers.items, max_body_size, status_code, remaining_redirects, timeout_ns, want_next_link);
 }
 
@@ -395,36 +397,94 @@ fn detectFormatFromUrl(url: []const u8) ?InputFormat {
 /// are an error: a broken next link must fail loudly, never silently stop
 /// pagination partway through a source.
 pub fn parseLinkNext(header_value: []const u8) error{InvalidLink}!?[]const u8 {
-    var pos: usize = 0;
-    var saw_segment = false;
-    while (pos < header_value.len) {
-        const lt = std.mem.indexOfScalarPos(u8, header_value, pos, '<') orelse break;
-        saw_segment = true;
-        const gt = std.mem.indexOfScalarPos(u8, header_value, lt + 1, '>') orelse return error.InvalidLink;
-        const target = std.mem.trim(u8, header_value[lt + 1 .. gt], " \t");
-        if (target.len == 0) return error.InvalidLink;
-        const params_end = std.mem.indexOfScalarPos(u8, header_value, gt + 1, ',') orelse header_value.len;
-        var params = header_value[gt + 1 .. params_end];
-        while (params.len > 0) {
-            const semi = std.mem.indexOfScalar(u8, params, ';') orelse params.len;
-            const param = std.mem.trim(u8, params[0..semi], " \t");
-            params = if (semi < params.len) params[semi + 1 ..] else &.{};
-            if (param.len == 0) continue;
-            const eq = std.mem.indexOfScalar(u8, param, '=') orelse return error.InvalidLink;
-            const name = std.mem.trim(u8, param[0..eq], " \t");
-            var value = std.mem.trim(u8, param[eq + 1 ..], " \t");
-            if (value.len >= 2 and value[0] == '"' and value[value.len - 1] == '"') value = value[1 .. value.len - 1];
-            if (value.len == 0) return error.InvalidLink;
-            if (std.ascii.eqlIgnoreCase(name, "rel")) {
-                var tokens = std.mem.tokenizeAny(u8, value, " \t");
-                while (tokens.next()) |token| {
-                    if (std.ascii.eqlIgnoreCase(token, "next")) return target;
-                }
-            }
+    // Split into link-value segments on commas that are neither inside
+    // <...> nor inside a quoted string, so a title like "a, b" in a
+    // parameter before rel="next" cannot silently swallow the next page.
+    var seg_start: usize = 0;
+    var in_angle = false;
+    var in_quote = false;
+    var escaped = false;
+    var i: usize = 0;
+    while (i <= header_value.len) : (i += 1) {
+        if (i == header_value.len) {
+            if (in_quote or in_angle) return error.InvalidLink;
+            if (try linkSegmentNext(header_value[seg_start..])) |target| return target;
+            break;
         }
-        pos = params_end + 1;
+        const ch = header_value[i];
+        if (in_quote) {
+            if (escaped) escaped = false else if (ch == '\\') escaped = true else if (ch == '"') in_quote = false;
+            continue;
+        }
+        switch (ch) {
+            '"' => {
+                if (!in_angle) in_quote = true;
+            },
+            '<' => in_angle = true,
+            '>' => in_angle = false,
+            ',' => if (!in_angle) {
+                if (try linkSegmentNext(header_value[seg_start..i])) |target| return target;
+                seg_start = i + 1;
+            },
+            else => {},
+        }
     }
-    if (!saw_segment and std.mem.trim(u8, header_value, " \t,").len > 0) return error.InvalidLink;
+    return null;
+}
+
+fn linkSegmentNext(segment: []const u8) error{InvalidLink}!?[]const u8 {
+    const seg = std.mem.trim(u8, segment, " \t");
+    if (seg.len == 0) return null;
+    if (seg[0] != '<') return error.InvalidLink;
+    const gt = std.mem.indexOfScalar(u8, seg, '>') orelse return error.InvalidLink;
+    const target = std.mem.trim(u8, seg[1..gt], " \t");
+    if (target.len == 0) return error.InvalidLink;
+    const rest = std.mem.trim(u8, seg[gt + 1 ..], " \t");
+    if (rest.len == 0) return null;
+    if (rest[0] != ';') return error.InvalidLink;
+
+    // Parameters split on ';' outside quoted strings.
+    var param_start: usize = 1;
+    var in_quote = false;
+    var escaped = false;
+    var j: usize = 1;
+    while (j <= rest.len) : (j += 1) {
+        if (j == rest.len) {
+            if (in_quote) return error.InvalidLink;
+            if (try linkParamNext(rest[param_start..], target)) |found| return found;
+            break;
+        }
+        const ch = rest[j];
+        if (in_quote) {
+            if (escaped) escaped = false else if (ch == '\\') escaped = true else if (ch == '"') in_quote = false;
+            continue;
+        }
+        if (ch == '"') in_quote = true;
+        if (ch == ';') {
+            if (try linkParamNext(rest[param_start..j], target)) |found| return found;
+            param_start = j + 1;
+        }
+    }
+    return null;
+}
+
+fn linkParamNext(raw_param: []const u8, target: []const u8) error{InvalidLink}!?[]const u8 {
+    const param = std.mem.trim(u8, raw_param, " \t");
+    if (param.len == 0) return null;
+    const eq = std.mem.indexOfScalar(u8, param, '=') orelse return error.InvalidLink;
+    const name = std.mem.trim(u8, param[0..eq], " \t");
+    var value = std.mem.trim(u8, param[eq + 1 ..], " \t");
+    if (value.len > 0 and value[0] == '"') {
+        if (value.len < 2 or value[value.len - 1] != '"') return error.InvalidLink;
+        value = value[1 .. value.len - 1];
+    }
+    if (value.len == 0) return error.InvalidLink;
+    if (std.ascii.eqlIgnoreCase(name, "rel")) {
+        var tokens = std.mem.tokenizeAny(u8, value, " \t");
+        while (tokens.next()) |token| {
+            if (std.ascii.eqlIgnoreCase(token, "next")) return target;
+        }
+    }
     return null;
 }
 
@@ -449,27 +509,43 @@ pub fn sameOrigin(a: []const u8, b: []const u8) bool {
 pub fn resolveNextLink(allocator: std.mem.Allocator, current_url: []const u8, next: []const u8) error{ InvalidLink, OutOfMemory }![]u8 {
     const target = next[0 .. std.mem.indexOfScalar(u8, next, '#') orelse next.len];
     if (target.len == 0) return error.InvalidLink;
-    if (std.mem.indexOf(u8, target, "://") != null and !isAbsoluteHttp(target)) return error.InvalidLink;
 
     const resolved: []u8 = blk: {
         if (std.mem.startsWith(u8, target, "//")) {
             const sep = std.mem.indexOf(u8, current_url, "://") orelse return error.InvalidLink;
             const scheme = current_url[0..sep];
             if (!std.ascii.eqlIgnoreCase(scheme, "http") and !std.ascii.eqlIgnoreCase(scheme, "https")) return error.InvalidLink;
-            break :blk try std.fmt.allocPrint(allocator, "{s}:{s}", .{ scheme, target });
-        } else if (isAbsoluteHttp(target)) {
-            break :blk try allocator.dupe(u8, target);
-        } else if (std.mem.startsWith(u8, target, "/")) {
-            const origin = originOf(current_url) orelse return error.InvalidLink;
-            break :blk try std.fmt.allocPrint(allocator, "{s}{s}", .{ origin, target });
-        } else if (std.mem.startsWith(u8, target, "?")) {
-            const base_end = std.mem.indexOfAny(u8, current_url, "?#") orelse current_url.len;
-            break :blk try std.fmt.allocPrint(allocator, "{s}{s}", .{ current_url[0..base_end], target });
+            const auth_end = std.mem.indexOfAnyPos(u8, target, 2, "/?") orelse target.len;
+            if (std.mem.indexOfScalar(u8, target[2..auth_end], '@') != null) return error.InvalidLink;
+            const joined = try std.fmt.allocPrint(allocator, "{s}:{s}", .{ scheme, target });
+            defer allocator.free(joined);
+            break :blk try normalizeUrlPath(allocator, joined);
+        } else if (absoluteScheme(target)) |scheme_end| {
+            const scheme = target[0..scheme_end];
+            if (!std.ascii.eqlIgnoreCase(scheme, "http") and !std.ascii.eqlIgnoreCase(scheme, "https")) return error.InvalidLink;
+            break :blk try normalizeUrlPath(allocator, target);
         } else {
             const origin = originOf(current_url) orelse return error.InvalidLink;
-            const base_path = current_url[origin.len..][0 .. std.mem.indexOfAny(u8, current_url[origin.len..], "?#") orelse current_url[origin.len..].len];
-            const dir_end = if (std.mem.lastIndexOfScalar(u8, base_path, '/')) |slash| slash + 1 else 1;
-            break :blk try std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ origin, base_path[0..dir_end], target });
+            const cur_rest = current_url[origin.len..];
+            const cur_path_end = std.mem.indexOfAny(u8, cur_rest, "?#") orelse cur_rest.len;
+            const cur_path = cur_rest[0..cur_path_end];
+            const cur_query: []const u8 = if (cur_path_end < cur_rest.len and cur_rest[cur_path_end] == '?')
+                cur_rest[cur_path_end .. (std.mem.indexOfScalar(u8, cur_rest[cur_path_end..], '#') orelse cur_rest.len - cur_path_end) + cur_path_end]
+            else
+                "";
+            const qpos = std.mem.indexOfScalar(u8, target, '?');
+            const t_path = if (qpos) |q| target[0..q] else target;
+            const t_query: []const u8 = if (qpos) |q| target[q..] else if (t_path.len == 0) cur_query else "";
+            const merged = blk2: {
+                if (std.mem.startsWith(u8, t_path, "/")) break :blk2 try allocator.dupe(u8, t_path);
+                if (t_path.len == 0) break :blk2 try allocator.dupe(u8, if (cur_path.len == 0) "/" else cur_path);
+                const dir_end = if (std.mem.lastIndexOfScalar(u8, cur_path, '/')) |slash| slash + 1 else 1;
+                break :blk2 try std.fmt.allocPrint(allocator, "{s}{s}", .{ cur_path[0..dir_end], t_path });
+            };
+            defer allocator.free(merged);
+            const cleaned = try removeDotSegments(allocator, merged);
+            defer allocator.free(cleaned);
+            break :blk try std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ origin, cleaned, t_query });
         }
     };
     errdefer allocator.free(resolved);
@@ -480,8 +556,48 @@ pub fn resolveNextLink(allocator: std.mem.Allocator, current_url: []const u8, ne
     return resolved;
 }
 
-fn isAbsoluteHttp(target: []const u8) bool {
-    return std.ascii.startsWithIgnoreCase(target, "http://") or std.ascii.startsWithIgnoreCase(target, "https://");
+/// Byte index of ':' when `target` begins with a URI scheme, else null.
+fn absoluteScheme(target: []const u8) ?usize {
+    if (target.len == 0 or !std.ascii.isAlphabetic(target[0])) return null;
+    for (target, 0..) |ch, i| {
+        if (ch == ':') return i;
+        if (!std.ascii.isAlphanumeric(ch) and ch != '+' and ch != '-' and ch != '.') return null;
+    }
+    return null;
+}
+
+fn normalizeUrlPath(allocator: std.mem.Allocator, url: []const u8) error{ InvalidLink, OutOfMemory }![]u8 {
+    const sep = std.mem.indexOf(u8, url, "://") orelse return error.InvalidLink;
+    const path_start = std.mem.indexOfScalarPos(u8, url, sep + 3, '/') orelse url.len;
+    const query_start = std.mem.indexOfScalarPos(u8, url, path_start, '?') orelse url.len;
+    const cleaned = try removeDotSegments(allocator, url[path_start..query_start]);
+    defer allocator.free(cleaned);
+    return std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ url[0..path_start], cleaned, url[query_start..] });
+}
+
+/// RFC 3986 dot-segment removal. Empty path becomes "/".
+fn removeDotSegments(allocator: std.mem.Allocator, path: []const u8) error{OutOfMemory}![]u8 {
+    var segments: std.ArrayList([]const u8) = .empty;
+    defer segments.deinit(allocator);
+    var it = std.mem.splitScalar(u8, path, '/');
+    while (it.next()) |seg| {
+        if (seg.len == 0 or std.mem.eql(u8, seg, ".")) continue;
+        if (std.mem.eql(u8, seg, "..")) {
+            if (segments.items.len > 0) _ = segments.pop();
+            continue;
+        }
+        try segments.append(allocator, seg);
+    }
+    const trailing = path.len > 0 and (std.mem.endsWith(u8, path, "/") or std.mem.endsWith(u8, path, "/.") or std.mem.endsWith(u8, path, "/.."));
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
+    try out.append(allocator, '/');
+    for (segments.items, 0..) |seg, idx| {
+        if (idx > 0) try out.append(allocator, '/');
+        try out.appendSlice(allocator, seg);
+    }
+    if (trailing and segments.items.len > 0) try out.append(allocator, '/');
+    return out.toOwnedSlice(allocator);
 }
 
 test "HTTP header files preserve order and accept LF, CRLF, empty values, and no final newline" {
@@ -568,6 +684,9 @@ test "Link header next extraction" {
     try std.testing.expectError(error.InvalidLink, parseLinkNext("<https://example.com/x"));
     try std.testing.expectError(error.InvalidLink, parseLinkNext("<>; rel=\"next\""));
     try std.testing.expectError(error.InvalidLink, parseLinkNext("<https://example.com/x>; rel"));
+    try std.testing.expectEqualStrings("/p2", (try parseLinkNext("</p2>; title=\"a, b\"; rel=\"next\"")).?);
+    try std.testing.expectError(error.InvalidLink, parseLinkNext("</p2>; rel=\"next"));
+    try std.testing.expectError(error.InvalidLink, parseLinkNext("<https://example.com/x> junk; rel=\"next\""));
 }
 
 test "Link next resolution and same-origin check" {
@@ -607,6 +726,21 @@ test "Link next resolution and same-origin check" {
     try std.testing.expectError(error.InvalidLink, resolveNextLink(a, current, "ftp://api.example.com/x"));
     try std.testing.expectError(error.InvalidLink, resolveNextLink(a, current, "https://user:pass@api.example.com/x"));
     try std.testing.expectError(error.InvalidLink, resolveNextLink(a, current, "#only-fragment"));
+    {
+        const resolved = try resolveNextLink(a, "https://api.example.com/v1/page", "../p2");
+        defer a.free(resolved);
+        try std.testing.expectEqualStrings("https://api.example.com/p2", resolved);
+    }
+    {
+        const resolved = try resolveNextLink(a, "https://api.example.com/a/b/page", "./c/../d");
+        defer a.free(resolved);
+        try std.testing.expectEqualStrings("https://api.example.com/a/b/d", resolved);
+    }
+    {
+        const resolved = try resolveNextLink(a, current, "?filter=https://example.org/x");
+        defer a.free(resolved);
+        try std.testing.expectEqualStrings("https://api.example.com/repos/x/runs?filter=https://example.org/x", resolved);
+    }
     try std.testing.expect(sameOrigin("https://API.example.com:443/a", "https://api.example.com:443/b"));
     try std.testing.expect(!sameOrigin("https://api.example.com/a", "https://api.example.com:8443/b"));
 }

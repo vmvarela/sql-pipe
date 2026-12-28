@@ -395,7 +395,9 @@ pub const JsonAppender = struct {
     }
 
     pub fn appendPage(self: *JsonAppender, buf: []const u8) JsonPageError!usize {
-        if (buf.len == 0) return 0;
+        // A zero-length page is a truncation, not an empty result set: fail
+        // instead of silently committing a partial import. `[]` is fine.
+        if (buf.len == 0) return invalidJson("empty JSON page", self.stderr_writer, .{});
         var parsed = std.json.parseFromSlice(std.json.Value, self.allocator, buf, .{}) catch |err| {
             sqlite_helpers.reportError("failed to parse JSON input", self.stderr_writer, .{});
             return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidJson;

@@ -116,6 +116,14 @@ api.pages_chain:
   location: $base/pages-chain/0
   format: json
   pagination: link
+api.pages_emptybody:
+  location: $base/pages-emptybody/1
+  format: json
+  pagination: link
+api.pages_redirect:
+  location: $base/pages-redirect/1
+  format: json
+  pagination: link
 ci.runs:
   location: $base/ci/1
   format: json
@@ -137,10 +145,15 @@ printf 'X-Test: one\nX-Other: two\n' > "$dir/private.headers"
 [ "$("$bin" --sources "$dir/sources.yaml" @api.pages 'SELECT max(id) FROM api_pages')" = 3 ]
 [ "$("$bin" --sources "$dir/sources.yaml" @api.pages_empty 'SELECT name FROM api_pages_empty')" = Zoe ]
 [ "$("$bin" --url "$base/pages/1" -I json 'SELECT count(*) FROM url0')" = 2 ]
-ci_sql="SELECT date(created_at, 'weekday 0', '-6 days') AS week, COUNT(DISTINCT id), SUM(conclusion = 'failure'), ROUND(100.0 * SUM(conclusion = 'failure') / COUNT(*), 1) FROM ci_runs WHERE conclusion IN ('success', 'failure') GROUP BY week ORDER BY week"
+# Dedupe by run id first (latest observation wins) so a run repeated
+# across pages is counted and rated exactly once.
+ci_sql="SELECT date(created_at, 'weekday 0', '-6 days') AS week, COUNT(*), SUM(conclusion = 'failure'), ROUND(100.0 * SUM(conclusion = 'failure') / COUNT(*), 1) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY created_at DESC) AS rn FROM ci_runs) WHERE rn = 1 AND conclusion IN ('success', 'failure') GROUP BY week ORDER BY week"
 [ "$("$bin" --sources "$dir/sources.yaml" @ci.runs "$ci_sql")" = $'2026-12-14,17,1,5.9\n2026-12-21,90,7,7.8' ]
+ci_sql_url0="SELECT date(created_at, 'weekday 0', '-6 days') AS week, COUNT(*), SUM(conclusion = 'failure'), ROUND(100.0 * SUM(conclusion = 'failure') / COUNT(*), 1) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY created_at DESC) AS rn FROM url0) WHERE rn = 1 AND conclusion IN ('success', 'failure') GROUP BY week ORDER BY week"
+[ "$("$bin" --url "$base/ci/1" --json-path workflow_runs "$ci_sql_url0")" = $'2026-12-14,10,0,0.0\n2026-12-21,90,7,7.8' ]
 for spec in '@api.pages_fail HTTP 500' '@api.pages_loop pagination loop' \
         '@api.pages_malformed malformed Link header' '@api.pages_cross crosses origin' \
+        '@api.pages_redirect HTTP 302' \
         '@api.pages_chain exceeds maximum of 100 pages'; do
     ref=${spec%% *}; message=${spec#* }
     status=0
@@ -149,6 +162,12 @@ for spec in '@api.pages_fail HTTP 500' '@api.pages_loop pagination loop' \
     [ ! -s "$dir/result" ]
     grep -q -- "$message" "$err_file"
 done
+# A zero-length page is a parse failure (exit 2), like invalid JSON.
+status=0
+"$bin" --sources "$dir/sources.yaml" @api.pages_emptybody 'SELECT 1' > "$dir/result" 2> "$err_file" || status=$?
+[ "$status" -eq 2 ]
+[ ! -s "$dir/result" ]
+grep -q 'empty JSON page' "$err_file"
 status=0
 "$bin" --sources "$dir/sources.yaml" --max-rows 2 @api.pages 'SELECT 1' > "$dir/result" 2> "$err_file" || status=$?
 [ "$status" -eq 1 ]
@@ -219,6 +238,13 @@ status=0
 "${saved[@]}" --output "$report" --sources "$dir/sources.yaml" @api.pages_fail 'SELECT 1' 2>"$err_file" || status=$?
 [ "$status" -eq 1 ]
 grep -q 'HTTP 500' "$err_file"
+[ "$(cat "$report")" = previous ]
+[ ! -e "$dir/data.db-journal" ]
+[ "$("${saved[@]}" "SELECT name FROM sqlite_master WHERE type = 'table'")" = existing ]
+status=0
+"${saved[@]}" --output "$report" --sources "$dir/sources.yaml" @api.pages_emptybody 'SELECT 1' 2>"$err_file" || status=$?
+[ "$status" -eq 2 ]
+grep -q 'empty JSON page' "$err_file"
 [ "$(cat "$report")" = previous ]
 [ ! -e "$dir/data.db-journal" ]
 [ "$("${saved[@]}" "SELECT name FROM sqlite_master WHERE type = 'table'")" = existing ]

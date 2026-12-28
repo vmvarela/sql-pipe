@@ -72,17 +72,23 @@ ci.runs:
 ```sh
 $ sql-pipe --sources sources.yaml @ci.runs \
     "SELECT date(created_at, 'weekday 0', '-6 days') AS week,
-            COUNT(DISTINCT id) AS runs,
+            COUNT(*) AS runs,
             SUM(conclusion = 'failure') AS failures,
             ROUND(100.0 * SUM(conclusion = 'failure') / COUNT(*), 1) AS failure_pct
-     FROM ci_runs
-     WHERE conclusion IN ('success', 'failure')
+     FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY created_at DESC) AS rn
+           FROM ci_runs)
+     WHERE rn = 1 AND conclusion IN ('success', 'failure')
      GROUP BY week ORDER BY week"
 2026-12-14,17,1,5.9
 2026-12-21,90,7,7.8
 ```
 
-Reading only the first page (100 runs, 62 of them CI) would miss the earlier week's
+The subquery keeps only the latest observation per run id, so a run repeated across
+pages is counted and rated exactly once. This replaces the equivalent
+`gh api --paginate --jq '.workflow_runs[]' | sql-pipe -I ndjson` pipeline: same
+number of requests (one per page), with the shell pipe and the `jq` step removed.
+
+Reading only the first page (100 runs) would miss the earlier week's
 only failure and report 0.0% instead of 5.9%. Add `headers_file` to the entry for
 authenticated requests. Pagination shares one 30-second deadline, one cumulative
 byte and row budget, and at most 100 pages; a failure on any page aborts the source

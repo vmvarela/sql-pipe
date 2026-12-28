@@ -154,6 +154,22 @@ fn loadPaginatedSource(
             pageFatal.fetch(&appender, err, url_input.url, url_input.table_name, http_status, stderr_writer);
         remaining_body -= fetch_result.body.len;
 
+        // A response URL that differs textually from the requested URL
+        // (redirects are disabled here, so this is client normalization)
+        // must not revisit an earlier page under a different spelling.
+        if (!std.mem.eql(u8, fetch_result.final_url, current)) {
+            for (visited.items) |seen_url| {
+                if (std.mem.eql(u8, seen_url, fetch_result.final_url)) {
+                    allocator.free(fetch_result.body);
+                    if (fetch_result.next_link) |owned| allocator.free(owned);
+                    allocator.free(fetch_result.final_url);
+                    pageFatal.call(&appender, "pagination loop detected for source '{s}'", stderr_writer, .usage, .{url_input.table_name});
+                }
+            }
+            visited.append(allocator, allocator.dupe(u8, fetch_result.final_url) catch pageFatal.call(&appender, "out of memory", stderr_writer, .usage, .{})) catch
+                pageFatal.call(&appender, "out of memory", stderr_writer, .usage, .{});
+        }
+
         const input_format = url_input.format orelse fetch_result.format;
         if (input_format != .json) {
             allocator.free(fetch_result.body);
