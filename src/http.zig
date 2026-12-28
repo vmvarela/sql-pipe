@@ -400,6 +400,18 @@ fn fetchWithKite(
     return .{ .body = body, .format = detected_format, .next_link = next_link, .final_url = final_url };
 }
 
+/// Every `%` must introduce two hex digits (RFC 3986 pct-encoded).
+fn validPercentEscapes(value: []const u8) bool {
+    var i: usize = 0;
+    while (i < value.len) : (i += 1) {
+        if (value[i] != '%') continue;
+        if (i + 2 >= value.len) return false;
+        if (!std.ascii.isHex(value[i + 1]) or !std.ascii.isHex(value[i + 2])) return false;
+        i += 2;
+    }
+    return true;
+}
+
 fn isSafeHeaderName(name: []const u8) bool {
     if (name.len == 0) return false;
     for (name) |byte| switch (byte) {
@@ -502,18 +514,45 @@ fn linkSegmentNext(segment: []const u8) error{InvalidLink}!?[]const u8 {
     while (j <= rest.len) : (j += 1) {
         if (j == rest.len) {
             if (in_quote) return error.InvalidLink;
-            try classifyParam(rest[param_start..], &rel_seen, &anchor_seen, &found, target);
-            break;
+        } else {
+            const ch = rest[j];
+            if (in_quote) {
+                if (escaped) escaped = false else if (ch == '\\') escaped = true else if (ch == '"') in_quote = false;
+                continue;
+            }
+            if (ch == '"') in_quote = true;
+            if (ch != ';') continue;
         }
-        const ch = rest[j];
-        if (in_quote) {
-            if (escaped) escaped = false else if (ch == '\\') escaped = true else if (ch == '"') in_quote = false;
-            continue;
-        }
-        if (ch == '"') in_quote = true;
-        if (ch == ';') {
-            try classifyParam(rest[param_start..j], &rel_seen, &anchor_seen, &found, target);
-            param_start = j + 1;
+        // One `name=value` parameter (`rest[param_start..j]`): a duplicated
+        // `rel`, an empty `rel` value, or a non-token relation fail loudly.
+        const param = std.mem.trim(u8, rest[param_start..j], " \t");
+        param_start = j + 1;
+        if (param.len == 0) return error.InvalidLink;
+        const eq = std.mem.indexOfScalar(u8, param, '=') orelse return error.InvalidLink;
+        const name = std.mem.trim(u8, param[0..eq], " \t");
+        if (!isSafeHeaderName(name)) return error.InvalidLink;
+        const value = try paramValue(std.mem.trim(u8, param[eq + 1 ..], " \t"));
+
+        if (std.ascii.eqlIgnoreCase(name, "anchor")) {
+            anchor_seen = true;
+        } else if (std.ascii.eqlIgnoreCase(name, "rel")) {
+            if (rel_seen) return error.InvalidLink;
+            rel_seen = true;
+            var tokens = std.mem.tokenizeAny(u8, value, " \t");
+            var any = false;
+            while (tokens.next()) |token| {
+                any = true;
+                // RFC 8288 relation types: a registered name (letter, then
+                // letters/digits/'.'/'-') or an absolute-URI extension
+                // identifier, which names another context and is never
+                // followed. Anything else (`next!`, `next_`, ...) is an error.
+                if (isRegisteredRelType(token)) {
+                    if (std.ascii.eqlIgnoreCase(token, "next")) found = target;
+                } else if (!isExtRelType(token)) {
+                    return error.InvalidLink;
+                }
+            }
+            if (!any) return error.InvalidLink;
         }
     }
     // `anchor` re-targets the relation to another context; following such a
@@ -522,30 +561,25 @@ fn linkSegmentNext(segment: []const u8) error{InvalidLink}!?[]const u8 {
     return found;
 }
 
-/// Validate one `name=value` parameter and record its effect: a duplicated
-/// `rel`, an empty `rel` value, or a non-token relation all fail loudly.
-fn classifyParam(raw_param: []const u8, rel_seen: *bool, anchor_seen: *bool, found: *?[]const u8, target: []const u8) error{InvalidLink}!void {
-    const param = std.mem.trim(u8, raw_param, " \t");
-    if (param.len == 0) return error.InvalidLink;
-    const eq = std.mem.indexOfScalar(u8, param, '=') orelse return error.InvalidLink;
-    const name = std.mem.trim(u8, param[0..eq], " \t");
-    if (!isSafeHeaderName(name)) return error.InvalidLink;
-    const value = try paramValue(std.mem.trim(u8, param[eq + 1 ..], " \t"));
-
-    if (std.ascii.eqlIgnoreCase(name, "anchor")) {
-        anchor_seen.* = true;
-    } else if (std.ascii.eqlIgnoreCase(name, "rel")) {
-        if (rel_seen.*) return error.InvalidLink;
-        rel_seen.* = true;
-        var tokens = std.mem.tokenizeAny(u8, value, " \t");
-        var any = false;
-        while (tokens.next()) |token| {
-            any = true;
-            if (!isSafeHeaderName(token)) return error.InvalidLink;
-            if (std.ascii.eqlIgnoreCase(token, "next")) found.* = target;
-        }
-        if (!any) return error.InvalidLink;
+fn isRegisteredRelType(token: []const u8) bool {
+    if (token.len == 0 or !std.ascii.isAlphabetic(token[0])) return false;
+    for (token[1..]) |ch| {
+        if (!std.ascii.isAlphanumeric(ch) and ch != '.' and ch != '-') return false;
     }
+    return true;
+}
+
+/// Absolute-URI extension relation type (RFC 8288 ext-rel-type).
+fn isExtRelType(token: []const u8) bool {
+    const colon = std.mem.indexOfScalar(u8, token, ':') orelse return false;
+    if (colon == 0 or !std.ascii.isAlphabetic(token[0]) or colon + 1 == token.len) return false;
+    for (token[1..colon]) |ch| {
+        if (!std.ascii.isAlphanumeric(ch) and ch != '+' and ch != '-' and ch != '.') return false;
+    }
+    for (token[colon + 1 ..]) |ch| {
+        if (ch <= ' ' or ch == '"' or ch == '<' or ch == '>') return false;
+    }
+    return validPercentEscapes(token);
 }
 
 /// Unquoted values must be a single token; quoted values keep their inner
@@ -586,121 +620,33 @@ pub fn sameOrigin(a: []const u8, b: []const u8) bool {
     return std.ascii.eqlIgnoreCase(oa, ob);
 }
 
-/// Resolve a Link target against the URL of the response that carried it.
-/// Supports absolute http(s) URLs, scheme-relative, absolute-path and
-/// relative targets. Fragments are dropped; userinfo and non-http(s)
-/// schemes are rejected. Callers must still apply sameOrigin.
+/// Resolve a Link target against the URL of the response that carried it,
+/// using the same stdlib resolver Kite applies to redirects. Fragments are
+/// dropped; userinfo, non-http(s) schemes, and malformed percent escapes
+/// are rejected. An empty path normalizes to `/` (RFC 3986 equivalence).
+/// Callers must still apply sameOrigin.
 pub fn resolveNextLink(allocator: std.mem.Allocator, current_url: []const u8, next: []const u8) error{ InvalidLink, OutOfMemory }![]u8 {
     const target = next[0 .. std.mem.indexOfScalar(u8, next, '#') orelse next.len];
-    if (target.len == 0) return error.InvalidLink;
+    if (target.len == 0 or !validPercentEscapes(target)) return error.InvalidLink;
 
-    const resolved: []u8 = blk: {
-        if (std.mem.startsWith(u8, target, "//")) {
-            const sep = std.mem.indexOf(u8, current_url, "://") orelse return error.InvalidLink;
-            const scheme = current_url[0..sep];
-            if (!std.ascii.eqlIgnoreCase(scheme, "http") and !std.ascii.eqlIgnoreCase(scheme, "https")) return error.InvalidLink;
-            const auth_end = std.mem.indexOfAnyPos(u8, target, 2, "/?") orelse target.len;
-            if (std.mem.indexOfScalar(u8, target[2..auth_end], '@') != null) return error.InvalidLink;
-            const joined = try std.fmt.allocPrint(allocator, "{s}:{s}", .{ scheme, target });
-            defer allocator.free(joined);
-            break :blk try joinUrl(allocator, joined);
-        } else if (absoluteScheme(target)) |scheme_end| {
-            const scheme = target[0..scheme_end];
-            if (!std.ascii.eqlIgnoreCase(scheme, "http") and !std.ascii.eqlIgnoreCase(scheme, "https")) return error.InvalidLink;
-            break :blk try joinUrl(allocator, target);
-        } else {
-            const cur = splitUrl(current_url) orelse return error.InvalidLink;
-            const origin = current_url[0..cur.prefix_end];
-            const qpos = std.mem.indexOfScalar(u8, target, '?');
-            const t_path = if (qpos) |q| target[0..q] else target;
-            const t_query: []const u8 = if (qpos) |q| target[q..] else if (t_path.len == 0) cur.query else "";
-            const merged = blk2: {
-                if (std.mem.startsWith(u8, t_path, "/")) break :blk2 try allocator.dupe(u8, t_path);
-                if (t_path.len == 0) break :blk2 try allocator.dupe(u8, cur.path);
-                const dir_end = if (std.mem.lastIndexOfScalar(u8, cur.path, '/')) |slash| slash + 1 else 1;
-                break :blk2 try std.fmt.allocPrint(allocator, "{s}{s}", .{ cur.path[0..dir_end], t_path });
-            };
-            defer allocator.free(merged);
-            const cleaned = try removeDotSegments(allocator, merged);
-            defer allocator.free(cleaned);
-            break :blk try std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ origin, cleaned, t_query });
-        }
-    };
-    errdefer allocator.free(resolved);
-
-    const uri = std.Uri.parse(resolved) catch return error.InvalidLink;
-    if ((!std.ascii.eqlIgnoreCase(uri.scheme, "http") and !std.ascii.eqlIgnoreCase(uri.scheme, "https")) or uri.host == null or uri.user != null)
+    const base = std.Uri.parse(current_url) catch return error.InvalidLink;
+    if ((!std.ascii.eqlIgnoreCase(base.scheme, "http") and !std.ascii.eqlIgnoreCase(base.scheme, "https")) or base.host == null or base.user != null)
         return error.InvalidLink;
-    return resolved;
-}
 
-const UrlParts = struct { prefix_end: usize, path: []const u8, query: []const u8 };
-
-/// Split `scheme://authority/path?query` — the path is empty when the URL
-/// goes straight from authority to `?` (e.g. `https://host?cursor=abc`).
-fn splitUrl(url: []const u8) ?UrlParts {
-    const sep = std.mem.indexOf(u8, url, "://") orelse return null;
-    const rest_start = sep + 3;
-    const after_auth = std.mem.indexOfAnyPos(u8, url, rest_start, "/?#") orelse url.len;
-    if (after_auth == rest_start) return null;
-    const frag_end = std.mem.indexOfScalarPos(u8, url, after_auth, '#') orelse url.len;
-    const qpos = std.mem.indexOfScalarPos(u8, url, after_auth, '?');
-    const path_end = if (qpos) |q| @min(q, frag_end) else frag_end;
-    return .{
-        .prefix_end = after_auth,
-        .path = if (after_auth < url.len and url[after_auth] == '/') url[after_auth..path_end] else "",
-        .query = if (qpos) |q| url[q..frag_end] else "",
+    const base_path_len = switch (base.path) {
+        .raw, .percent_encoded => |s| s.len,
     };
-}
-
-/// Reassemble an absolute URL with dot segments removed from its path.
-fn joinUrl(allocator: std.mem.Allocator, url: []const u8) error{ InvalidLink, OutOfMemory }![]u8 {
-    const parts = splitUrl(url) orelse return error.InvalidLink;
-    const cleaned = try removeDotSegments(allocator, parts.path);
-    defer allocator.free(cleaned);
-    return std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ url[0..parts.prefix_end], cleaned, parts.query });
-}
-
-/// Byte index of ':' when `target` begins with a URI scheme, else null.
-fn absoluteScheme(target: []const u8) ?usize {
-    if (target.len == 0 or !std.ascii.isAlphabetic(target[0])) return null;
-    for (target, 0..) |ch, i| {
-        if (ch == ':') return i;
-        if (!std.ascii.isAlphanumeric(ch) and ch != '+' and ch != '-' and ch != '.') return null;
-    }
-    return null;
-}
-
-/// RFC 3986 dot-segment removal. Empty segments are preserved (`//` in a
-/// path is significant to some servers); an empty path stays empty.
-fn removeDotSegments(allocator: std.mem.Allocator, path: []const u8) error{OutOfMemory}![]u8 {
-    if (path.len == 0) return allocator.dupe(u8, "");
-    var segments: std.ArrayList([]const u8) = .empty;
-    defer segments.deinit(allocator);
-    var it = std.mem.splitScalar(u8, path, '/');
-    var first = true;
-    while (it.next()) |seg| {
-        defer first = false;
-        if (first and seg.len == 0) continue; // leading '/' of an absolute path
-        if (std.mem.eql(u8, seg, ".")) continue;
-        if (std.mem.eql(u8, seg, "..")) {
-            if (segments.items.len > 0) _ = segments.pop();
-            continue;
-        }
-        try segments.append(allocator, seg);
-    }
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(allocator);
-    if (path[0] == '/') try out.append(allocator, '/');
-    for (segments.items, 0..) |seg, idx| {
-        if (idx > 0) try out.append(allocator, '/');
-        try out.appendSlice(allocator, seg);
-    }
-    // "/a/." and "/a/.." collapse to a directory: "/a/.." -> "/a/", and an
-    // empty segment before the dot counts too: "/a//.." -> "/a//".
-    if ((std.mem.endsWith(u8, path, "/.") or std.mem.endsWith(u8, path, "/..")) and segments.items.len > 0)
-        try out.append(allocator, '/');
-    return out.toOwnedSlice(allocator);
+    // resolveInPlace rewrites the copied target and may merge paths into the
+    // remainder of the buffer (Kite sizes its scratch buffer the same way).
+    const scratch = try allocator.alloc(u8, target.len * 2 + base_path_len * 3 + 64);
+    defer allocator.free(scratch);
+    @memcpy(scratch[0..target.len], target);
+    var aux: []u8 = scratch;
+    const resolved = base.resolveInPlace(target.len, &aux) catch return error.InvalidLink;
+    if (resolved.host == null or resolved.user != null) return error.InvalidLink;
+    if (!std.ascii.eqlIgnoreCase(resolved.scheme, "http") and !std.ascii.eqlIgnoreCase(resolved.scheme, "https"))
+        return error.InvalidLink;
+    return allocator.print("{f}", .{resolved.fmt(.{ .scheme = true, .authority = true, .port = true, .path = true, .query = true })});
 }
 
 test "HTTP header files preserve order and accept LF, CRLF, empty values, and no final newline" {
@@ -804,6 +750,17 @@ test "Link header next extraction" {
     try std.testing.expectError(error.InvalidLink, parseLinkNext("</p2>; rel=\"next,\""));
     try std.testing.expectError(error.InvalidLink, parseLinkNext("</p2>; rel=\"prev\"; rel=\"next\""));
     try std.testing.expectError(error.InvalidLink, parseLinkNext("</p2>; rel=next;"));
+    // Registered relation types are letters, then letters/digits/'.'/'-':
+    // `next!`, `next_`, and `next#` are not valid `next` relations.
+    try std.testing.expectError(error.InvalidLink, parseLinkNext("</p2>; rel=\"next!\""));
+    try std.testing.expectError(error.InvalidLink, parseLinkNext("</p2>; rel=\"next_\""));
+    try std.testing.expectError(error.InvalidLink, parseLinkNext("</p2>; rel=\"next#\""));
+    try std.testing.expectError(error.InvalidLink, parseLinkNext("</p2>; rel=next!"));
+    // Absolute-URI extension relations name another context: valid but
+    // never followed, alone or alongside a real `next`.
+    try std.testing.expectEqualStrings("/p2", (try parseLinkNext("</p2>; rel=\"next http://example.net/relation/other\"")).?);
+    try std.testing.expectEqualStrings("/p2", (try parseLinkNext("</other>; rel=\"http://example.net/relation/other\", </p2>; rel=next")).?);
+    try std.testing.expectEqualStrings("/p2", (try parseLinkNext("</p2>; rel=\"prev NEXT\"")).?);
 }
 
 test "Link next resolution and same-origin check" {
@@ -844,10 +801,22 @@ test "Link next resolution and same-origin check" {
     try std.testing.expectError(error.InvalidLink, resolveNextLink(a, current, "https://user:pass@api.example.com/x"));
     try std.testing.expectError(error.InvalidLink, resolveNextLink(a, current, "#only-fragment"));
     {
-        // Absolute target with no path: no synthetic '/' or trailing '/'.
+        // Absolute target with no path: stdlib resolution normalizes the
+        // empty path to '/', never a trailing segment after the query.
         const resolved = try resolveNextLink(a, current, "https://api.example.com?cursor=abc");
         defer a.free(resolved);
-        try std.testing.expectEqualStrings("https://api.example.com?cursor=abc", resolved);
+        try std.testing.expectEqualStrings("https://api.example.com/?cursor=abc", resolved);
+    }
+    // Malformed percent escapes are rejected before any fetch; valid ones
+    // (including %2F, %25, %20) pass through unchanged.
+    try std.testing.expectError(error.InvalidLink, resolveNextLink(a, current, "/p2?cursor=%"));
+    try std.testing.expectError(error.InvalidLink, resolveNextLink(a, current, "/p2?cursor=%F"));
+    try std.testing.expectError(error.InvalidLink, resolveNextLink(a, current, "/p2?cursor=%GF"));
+    try std.testing.expectError(error.InvalidLink, resolveNextLink(a, current, "/p2%"));
+    {
+        const resolved = try resolveNextLink(a, current, "/p2?cursor=%2F%25%20&filter=a+b");
+        defer a.free(resolved);
+        try std.testing.expectEqualStrings("https://api.example.com/p2?cursor=%2F%25%20&filter=a+b", resolved);
     }
     {
         // A trailing "/." or "/.." keeps a preceding empty segment.
