@@ -85,6 +85,36 @@ fn loadInput(
 const max_pages: usize = 100;
 const pagination_timeout_ns: u64 = 30 * std.time.ns_per_s;
 
+/// Roll back a paginated source, then exit with the shared JSON error code.
+fn exitWithJsonError(err: json.JsonPageError, app: *json.JsonAppender) noreturn {
+    app.rollback();
+    sqlite_mod.exitWithError(json.pageErrorCode(err));
+}
+
+/// One fetch-error→message mapping for the single-response and paginated
+/// paths. The paginated path rolls its appender back first and names the
+/// table in the malformed-Link message; the single-response path names the URL.
+fn fetchFatal(err: anyerror, original_url: []const u8, table_name: []const u8, status: ?u16, writer: *std.Io.Writer, app: ?*json.JsonAppender, paginated: bool) noreturn {
+    if (app) |a| a.rollback();
+    switch (err) {
+        error.HttpHeaderFileFailed => fatal("HTTP header file is unreadable or exceeds 64 KiB", writer, .usage, .{}),
+        error.InvalidUrl => fatal("invalid URL: {s}", writer, .usage, .{original_url}),
+        error.InvalidHttpHeader => fatal("invalid --http-header value", writer, .usage, .{}),
+        error.InvalidLink => if (paginated)
+            fatal("malformed Link header in paginated response for '{s}'", writer, .usage, .{table_name})
+        else
+            fatal("malformed Link header in response from URL: {s}", writer, .usage, .{original_url}),
+        error.UrlFetchTimeout => fatal("failed to fetch URL: {s} (timed out)", writer, .usage, .{original_url}),
+        error.UrlFetchProxyFailed => fatal("failed to fetch URL: {s} (proxy error; check proxy environment variables)", writer, .usage, .{original_url}),
+        error.UrlFetchTlsFailed => fatal("failed to fetch URL: {s} (TLS verification failed)", writer, .usage, .{original_url}),
+        error.UrlFetchRedirectBlocked => fatal("failed to fetch URL: {s} (redirect blocked by policy)", writer, .usage, .{original_url}),
+        else => if (status) |code|
+            fatal("failed to fetch URL: {s} (HTTP {d})", writer, .usage, .{ original_url, code })
+        else
+            fatal("failed to fetch URL: {s}", writer, .usage, .{original_url}),
+    }
+}
+
 /// Load one `pagination: link` source: follow same-origin `rel="next"`
 /// links, appending every JSON page to one table. Pages share one 30s
 /// deadline, one cumulative --max-body-size budget and the cumulative
@@ -103,28 +133,12 @@ fn loadPaginatedSource(
             app.rollback();
             fatal(fmt, writer, code, args);
         }
-        fn fetch(app: *json.JsonAppender, err: anyerror, original_url: []const u8, table: []const u8, status: ?u16, writer: *std.Io.Writer) noreturn {
-            switch (err) {
-                error.HttpHeaderFileFailed => call(app, "HTTP header file is unreadable or exceeds 64 KiB", writer, .usage, .{}),
-                error.InvalidUrl => call(app, "invalid URL: {s}", writer, .usage, .{original_url}),
-                error.InvalidHttpHeader => call(app, "invalid --http-header value", writer, .usage, .{}),
-                error.InvalidLink => call(app, "malformed Link header in paginated response for '{s}'", writer, .usage, .{table}),
-                error.UrlFetchTimeout => call(app, "failed to fetch URL: {s} (timed out)", writer, .usage, .{original_url}),
-                error.UrlFetchProxyFailed => call(app, "failed to fetch URL: {s} (proxy error; check proxy environment variables)", writer, .usage, .{original_url}),
-                error.UrlFetchTlsFailed => call(app, "failed to fetch URL: {s} (TLS verification failed)", writer, .usage, .{original_url}),
-                error.UrlFetchRedirectBlocked => call(app, "failed to fetch URL: {s} (redirect blocked by policy)", writer, .usage, .{original_url}),
-                else => if (status) |code|
-                    call(app, "failed to fetch URL: {s} (HTTP {d})", writer, .usage, .{ original_url, code })
-                else
-                    call(app, "failed to fetch URL: {s}", writer, .usage, .{original_url}),
-            }
-        }
     };
 
     // Expand @header files once: re-reading per page would exhaust one-shot
     // sources such as an inherited /dev/fd/3 pipe after the first page.
     const expanded_headers = http_mod.expandHeaderFiles(allocator, io, url_input.headers) catch |err|
-        pageFatal.fetch(&appender, err, url_input.url, url_input.table_name, null, stderr_writer);
+        fetchFatal(err, url_input.url, url_input.table_name, null, stderr_writer, &appender, true);
     defer {
         for (expanded_headers) |owned| allocator.free(owned);
         allocator.free(expanded_headers);
@@ -160,7 +174,7 @@ fn loadPaginatedSource(
 
         var http_status: ?u16 = null;
         const fetch_result = http_mod.fetchUrlTimed(allocator, io, current, expanded_headers, remaining_body, timeout_ns, true, &http_status) catch |err|
-            pageFatal.fetch(&appender, err, url_input.url, url_input.table_name, http_status, stderr_writer);
+            fetchFatal(err, url_input.url, url_input.table_name, http_status, stderr_writer, &appender, true);
         remaining_body -= fetch_result.body.len;
 
         // A response URL that differs textually from the requested URL
@@ -190,12 +204,7 @@ fn loadPaginatedSource(
             allocator.free(fetch_result.body);
             if (fetch_result.next_link) |owned| allocator.free(owned);
             allocator.free(fetch_result.final_url);
-            appender.rollback();
-            sqlite_mod.exitWithError(switch (err) {
-                error.RowLimitExceeded => .usage,
-                error.SqlFailed => .sql_error,
-                else => .csv_error,
-            });
+            exitWithJsonError(err, &appender);
         };
         allocator.free(fetch_result.body);
 
@@ -221,14 +230,7 @@ fn loadPaginatedSource(
         current = resolved;
     }
 
-    appender.commit() catch |err| {
-        appender.rollback();
-        sqlite_mod.exitWithError(switch (err) {
-            error.RowLimitExceeded => .usage,
-            error.SqlFailed => .sql_error,
-            else => .csv_error,
-        });
-    };
+    appender.commit() catch |err| exitWithJsonError(err, &appender);
     return appender.inserted;
 }
 
@@ -249,20 +251,8 @@ pub fn loadPipelineInputs(
             continue;
         }
         var http_status: ?u16 = null;
-        const fetch_result = http_mod.fetchUrl(allocator, io, url_input.url, url_input.headers, parsed.max_body_size, &http_status) catch |err| switch (err) {
-            error.HttpHeaderFileFailed => fatal("HTTP header file is unreadable or exceeds 64 KiB", stderr_writer, .usage, .{}),
-            error.InvalidUrl => fatal("invalid URL: {s}", stderr_writer, .usage, .{url_input.url}),
-            error.InvalidHttpHeader => fatal("invalid --http-header value", stderr_writer, .usage, .{}),
-            error.InvalidLink => fatal("malformed Link header in response from URL: {s}", stderr_writer, .usage, .{url_input.url}),
-            error.UrlFetchFailed => if (http_status) |status|
-                fatal("failed to fetch URL: {s} (HTTP {d})", stderr_writer, .usage, .{ url_input.url, status })
-            else
-                fatal("failed to fetch URL: {s}", stderr_writer, .usage, .{url_input.url}),
-            error.UrlFetchTimeout => fatal("failed to fetch URL: {s} (timed out)", stderr_writer, .usage, .{url_input.url}),
-            error.UrlFetchProxyFailed => fatal("failed to fetch URL: {s} (proxy error; check proxy environment variables)", stderr_writer, .usage, .{url_input.url}),
-            error.UrlFetchTlsFailed => fatal("failed to fetch URL: {s} (TLS verification failed)", stderr_writer, .usage, .{url_input.url}),
-            error.UrlFetchRedirectBlocked => fatal("failed to fetch URL: {s} (redirect blocked by policy)", stderr_writer, .usage, .{url_input.url}),
-        };
+        const fetch_result = http_mod.fetchUrl(allocator, io, url_input.url, url_input.headers, parsed.max_body_size, &http_status) catch |err|
+            fetchFatal(err, url_input.url, url_input.table_name, http_status, stderr_writer, null, false);
         defer allocator.free(fetch_result.body);
         defer if (fetch_result.next_link) |owned| allocator.free(owned);
         defer allocator.free(fetch_result.final_url);

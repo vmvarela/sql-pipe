@@ -400,6 +400,21 @@ fn fetchWithKite(
     return .{ .body = body, .format = detected_format, .next_link = next_link, .final_url = final_url };
 }
 
+/// Link targets are URIs: printable ASCII only, excluding the characters
+/// RFC 3986 reserves or forbids unescaped in a URI reference. Anything else
+/// (space, controls, quote, backslash, non-ASCII) fails here instead of
+/// producing a wire-invalid request downstream.
+fn validTargetChars(target: []const u8) bool {
+    for (target) |ch| {
+        if (ch < 0x21 or ch > 0x7e) return false;
+        switch (ch) {
+            '"', '\\', '^', '`', '{', '|', '}', '<', '>' => return false,
+            else => {},
+        }
+    }
+    return true;
+}
+
 /// Every `%` must introduce two hex digits (RFC 3986 pct-encoded).
 fn validPercentEscapes(value: []const u8) bool {
     var i: usize = 0;
@@ -622,12 +637,13 @@ pub fn sameOrigin(a: []const u8, b: []const u8) bool {
 
 /// Resolve a Link target against the URL of the response that carried it,
 /// using the same stdlib resolver Kite applies to redirects. Fragments are
-/// dropped; userinfo, non-http(s) schemes, and malformed percent escapes
-/// are rejected. An empty path normalizes to `/` (RFC 3986 equivalence).
+/// dropped; userinfo, non-http(s) schemes, malformed percent escapes, and
+/// non-URI characters (space, controls, quotes, backslash, non-ASCII) are
+/// rejected. An empty path normalizes to `/` (RFC 3986 equivalence).
 /// Callers must still apply sameOrigin.
 pub fn resolveNextLink(allocator: std.mem.Allocator, current_url: []const u8, next: []const u8) error{ InvalidLink, OutOfMemory }![]u8 {
     const target = next[0 .. std.mem.indexOfScalar(u8, next, '#') orelse next.len];
-    if (target.len == 0 or !validPercentEscapes(target)) return error.InvalidLink;
+    if (target.len == 0 or !validPercentEscapes(target) or !validTargetChars(target)) return error.InvalidLink;
 
     const base = std.Uri.parse(current_url) catch return error.InvalidLink;
     if ((!std.ascii.eqlIgnoreCase(base.scheme, "http") and !std.ascii.eqlIgnoreCase(base.scheme, "https")) or base.host == null or base.user != null)
@@ -818,6 +834,10 @@ test "Link next resolution and same-origin check" {
         defer a.free(resolved);
         try std.testing.expectEqualStrings("https://api.example.com/p2?cursor=%2F%25%20&filter=a+b", resolved);
     }
+    // Non-URI characters in a target fail before any fetch, not downstream
+    // as a wire-invalid request or a silently different path.
+    for ([_][]const u8{ "/p 2", "\\p2", "/p\"2", "/p\x012", "/caf\xc3\xa9", "/p{2}", "/p|2" }) |bad|
+        try std.testing.expectError(error.InvalidLink, resolveNextLink(a, current, bad));
     {
         // A trailing "/." or "/.." keeps a preceding empty segment.
         const dotted = try resolveNextLink(a, current, "/tenant//.");
