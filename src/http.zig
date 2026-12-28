@@ -869,6 +869,7 @@ test "Link next resolution and same-origin check" {
         try std.testing.expectEqualStrings("https://api.example.com/repos/x/runs?filter=https://example.org/x", resolved);
     }
     try std.testing.expect(sameOrigin("https://API.example.com:443/a", "https://api.example.com:443/b"));
+    try std.testing.expect(!sameOrigin("https://api.example.com/a", "https://api.example.com%40evil.example/b"));
     try std.testing.expect(!sameOrigin("https://api.example.com/a", "https://api.example.com:8443/b"));
 }
 

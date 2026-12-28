@@ -128,6 +128,19 @@ api.pages_redirect:
   location: $base/pages-redirect/1
   format: json
   pagination: link
+api.pages_auth:
+  location: $base/pages-auth/1
+  format: json
+  headers_file: private.headers
+  pagination: link
+api.pages_ext:
+  location: $base/pages-ext/1
+  format: json
+  pagination: link
+api.pages_uppercase:
+  location: $base/pages-uppercase/1
+  format: json
+  pagination: link
 ci.runs:
   location: $base/ci/1
   format: json
@@ -149,6 +162,11 @@ printf 'X-Test: one\nX-Other: two\n' > "$dir/private.headers"
 [ "$("$bin" --sources "$dir/sources.yaml" @api.pages 'SELECT max(id) FROM api_pages')" = 3 ]
 [ "$("$bin" --sources "$dir/sources.yaml" @api.pages_empty 'SELECT name FROM api_pages_empty')" = Zoe ]
 [ "$("$bin" --url "$base/pages/1" -I json 'SELECT count(*) FROM url0')" = 2 ]
+# headers_file credentials are sent on every page; absolute-URI extension
+# relations are valid but never followed; scheme matching ignores case.
+[ "$("$bin" --sources "$dir/sources.yaml" @api.pages_auth 'SELECT count(*) FROM api_pages_auth')" = 2 ]
+[ "$("$bin" --sources "$dir/sources.yaml" @api.pages_ext 'SELECT count(*) FROM api_pages_ext')" = 2 ]
+[ "$("$bin" --sources "$dir/sources.yaml" @api.pages_uppercase 'SELECT max(id) FROM api_pages_uppercase')" = 3 ]
 # Dedupe by run id first (latest observation wins) so a run repeated
 # across pages is counted and rated exactly once.
 ci_sql="SELECT date(created_at, 'weekday 0', '-6 days') AS week, COUNT(*), SUM(conclusion = 'failure'), ROUND(100.0 * SUM(conclusion = 'failure') / COUNT(*), 1) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY updated_at DESC, rowid DESC) AS rn FROM ci_runs) WHERE rn = 1 AND conclusion IN ('success', 'failure') GROUP BY week ORDER BY week"

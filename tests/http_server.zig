@@ -1,5 +1,7 @@
 const std = @import("std");
 
+var server_port: u16 = 0;
+
 pub fn main(init: std.process.Init.Minimal) !void {
     var io_threaded = std.Io.Threaded.init_single_threaded;
     const io = io_threaded.io();
@@ -11,7 +13,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const address = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
     var server = try std.Io.net.IpAddress.listen(&address, io, .{});
     defer server.deinit(io);
-    try writePortFile(io, args[1], server.socket.address.getPort());
+    server_port = server.socket.address.getPort();
+    try writePortFile(io, args[1], server_port);
     var redirect_target_hits: usize = 0;
 
     while (true) {
@@ -110,6 +113,15 @@ fn serve(io: std.Io, stream: std.Io.net.Stream, redirect_target_hits: *usize) !v
     if (std.mem.eql(u8, path, "/pages-emptybody/2")) return respond(&writer.interface, "200 OK", "application/json", "");
     if (std.mem.eql(u8, path, "/pages-redirect/1")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1,\"name\":\"Ada\"}]", "</pages-hop>; rel=\"next\"");
     if (std.mem.eql(u8, path, "/pages-hop")) return redirect(&writer.interface, "/pages/2");
+    if (std.mem.eql(u8, path, "/pages-auth/1")) return respondLink(&writer.interface, if (saw_x_test and saw_x_other) "200 OK" else "401 Unauthorized", "application/json", "[{\"id\":1}]", "</pages-auth/2>; rel=\"next\"");
+    if (std.mem.eql(u8, path, "/pages-auth/2")) return respond(&writer.interface, if (saw_x_test and saw_x_other) "200 OK" else "401 Unauthorized", "application/json", "[{\"id\":2}]");
+    if (std.mem.eql(u8, path, "/pages-ext/1")) return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1}]", "</pages/1>; rel=\"http://example.net/relation/other\", </pages-ext/2>; rel=\"next\"");
+    if (std.mem.eql(u8, path, "/pages-ext/2")) return respond(&writer.interface, "200 OK", "application/json", "[{\"id\":2}]");
+    if (std.mem.eql(u8, path, "/pages-uppercase/1")) {
+        var link: [96]u8 = undefined;
+        const link_value = try std.fmt.bufPrint(&link, "<HTTP://127.0.0.1:{d}/pages/2>; rel=\"next\"", .{server_port});
+        return respondLink(&writer.interface, "200 OK", "application/json", "[{\"id\":1}]", link_value);
+    }
     if (std.mem.eql(u8, path, "/ci/1")) return respondCi(&writer.interface, 1, 100, "</ci/2>; rel=\"next\"");
     if (std.mem.eql(u8, path, "/ci/2")) return respondCi(&writer.interface, 101, 7, null);
     if (std.mem.eql(u8, path, "/redirect")) return redirect(&writer.interface, "/csv");
