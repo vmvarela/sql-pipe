@@ -31,6 +31,7 @@ pub const UrlInput = struct {
     format: ?InputFormat = null,
     json_path: ?[]const u8 = null,
     headers: []const []const u8 = &.{},
+    pagination: bool = false,
 };
 
 pub const SqlParam = struct {
@@ -204,7 +205,7 @@ pub fn errorMessage(err: (ParseError || std.mem.Allocator.Error)) ?[]const u8 {
         error.ReplWithQueryFile => "--repl cannot be combined with -f/--file",
         error.ReplWithOutput => "--repl cannot be combined with --output",
         error.ReplIncompatibleExplain => "--repl cannot be combined with --explain",
-        error.InvalidSourceCatalog => "invalid --sources catalog (expected YAML mappings of names to location, optional format, json_path and headers_file)",
+        error.InvalidSourceCatalog => "invalid --sources catalog (expected YAML mappings of names to location, optional format, json_path, pagination and headers_file)",
         error.UnknownSource => "unknown source reference in --sources catalog",
         error.OutOfMemory => "out of memory",
         error.MissingQuery, error.InvalidDelimiter => null,
@@ -279,7 +280,7 @@ pub fn printUsage(writer: *std.Io.Writer) !void {
         \\  -V, --version                Show version and exit
         \\
         \\HTTP Input:
-        \\  -u, --url <url>              Fetch one HTTP/HTTPS response (repeatable; no automatic pagination)
+        \\  -u, --url <url>              Fetch one HTTP/HTTPS response (repeatable; pagination only via --sources)
         \\                               Each URL becomes a table: url0, url1... or use NAME=URL
         \\                               Can combine with file arguments and stdin
         \\                               30-second timeout per source, including permitted redirects
@@ -290,7 +291,7 @@ pub fn printUsage(writer: *std.Io.Writer) !void {
         \\                               Format: "Key: Value" or @PATH (one header per line, max 64 KiB).
         \\                               Requests with headers don't follow redirects.
         \\                               Must appear after a --url flag
-        \\  --max-body-size <bytes>      Maximum response body size per URL (default: 104857600 = 100 MiB)
+        \\  --max-body-size <bytes>      Maximum body size per URL / paginated source, cumulative over pages (default: 104857600 = 100 MiB)
         \\
         \\Exit codes:
         \\  0  Success
@@ -589,6 +590,7 @@ pub fn parseArgsWithSources(allocator: std.mem.Allocator, args: []const [:0]cons
                     .format = source.format orelse global_format,
                     .json_path = source.json_path,
                     .headers = source_headers,
+                    .pagination = source.pagination_link,
                 });
                 continue;
             }

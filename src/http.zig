@@ -12,7 +12,13 @@ const max_http_header_file_size = 64 * 1024;
 pub const FetchResult = struct {
     body: []u8,
     format: InputFormat,
+    /// Raw `rel="next"` target from the Link header, when present (owned).
+    next_link: ?[]u8 = null,
+    /// Final URL after redirects (owned).
+    final_url: []const u8 = &.{},
 };
+
+pub const FetchError = error{ HttpHeaderFileFailed, InvalidUrl, InvalidHttpHeader, InvalidLink, UrlFetchFailed, UrlFetchTimeout, UrlFetchProxyFailed, UrlFetchTlsFailed, UrlFetchRedirectBlocked };
 
 pub fn fetchUrl(
     allocator: std.mem.Allocator,
@@ -21,7 +27,23 @@ pub fn fetchUrl(
     headers: []const []const u8,
     max_body_size: usize,
     status_code: *?u16,
-) error{ HttpHeaderFileFailed, InvalidUrl, InvalidHttpHeader, UrlFetchFailed, UrlFetchTimeout, UrlFetchProxyFailed, UrlFetchTlsFailed, UrlFetchRedirectBlocked }!FetchResult {
+) FetchError!FetchResult {
+    return fetchUrlTimed(allocator, io, url, headers, max_body_size, @as(u64, total_timeout_seconds) * std.time.ns_per_s, false, status_code);
+}
+
+/// Fetch with an explicit whole-request timeout (nanoseconds). Paginated
+/// sources pass the time remaining in their shared deadline, so redirects
+/// and body reads on every page count against one 30s budget.
+pub fn fetchUrlTimed(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    url: []const u8,
+    headers: []const []const u8,
+    max_body_size: usize,
+    timeout_ns: u64,
+    want_next_link: bool,
+    status_code: *?u16,
+) FetchError!FetchResult {
     const uri = std.Uri.parse(url) catch return error.InvalidUrl;
     if ((!std.ascii.eqlIgnoreCase(uri.scheme, "http") and !std.ascii.eqlIgnoreCase(uri.scheme, "https")) or uri.host == null)
         return error.InvalidUrl;
@@ -63,7 +85,7 @@ pub fn fetchUrl(
     request_headers.shrinkRetainingCapacity(kept);
 
     const remaining_redirects: usize = if (request_headers.items.len == 0) 5 else 0;
-    return fetchWithKite(allocator, url, request_headers.items, max_body_size, status_code, remaining_redirects);
+    return fetchWithKite(allocator, url, request_headers.items, max_body_size, status_code, remaining_redirects, timeout_ns, want_next_link);
 }
 
 fn readHttpHeaderFile(
@@ -239,7 +261,9 @@ fn fetchWithKite(
     max_body_size: usize,
     status_code: *?u16,
     remaining_redirects: usize,
-) error{ InvalidUrl, InvalidHttpHeader, UrlFetchFailed, UrlFetchTimeout, UrlFetchProxyFailed, UrlFetchTlsFailed, UrlFetchRedirectBlocked }!FetchResult {
+    timeout_ns: u64,
+    want_next_link: bool,
+) error{ InvalidUrl, InvalidHttpHeader, InvalidLink, UrlFetchFailed, UrlFetchTimeout, UrlFetchProxyFailed, UrlFetchTlsFailed, UrlFetchRedirectBlocked }!FetchResult {
     const uri = std.Uri.parse(url) catch return error.InvalidUrl;
     const rt = zio.Runtime.init(allocator, .{}) catch return error.UrlFetchFailed;
     defer rt.deinit();
@@ -247,7 +271,7 @@ fn fetchWithKite(
     var client = kite.Client.init(allocator, rt.io(), .{
         // GitHub's API rejects requests without a User-Agent (HTTP 403).
         .user_agent = "sql-pipe/" ++ @import("build_options").version,
-        .default_timeout = .fromSeconds(total_timeout_seconds),
+        .default_timeout = .fromNanoseconds(timeout_ns),
         .check_redirect = .{ .check = checkRedirect },
     });
     defer client.deinit();
@@ -305,10 +329,33 @@ fn fetchWithKite(
         detectFormatFromUrl(response.final_url) orelse
         detectFormatFromUrl(url) orelse .csv;
 
+    const final_url = allocator.dupe(u8, response.final_url) catch {
+        response.deinit();
+        return error.UrlFetchFailed;
+    };
+    errdefer allocator.free(final_url);
+    var next_link: ?[]u8 = null;
+    var link_iter = response.headers.valueIterator("link");
+    while (link_iter.next()) |link_value| {
+        if (!want_next_link) break;
+        const parsed_next = parseLinkNext(link_value) catch {
+            if (next_link) |owned| allocator.free(owned);
+            response.deinit();
+            return error.InvalidLink;
+        };
+        if (parsed_next) |target| {
+            next_link = allocator.dupe(u8, target) catch {
+                response.deinit();
+                return error.UrlFetchFailed;
+            };
+            break;
+        }
+    }
+
     const body = response.body;
     response.body = &.{};
     response.deinit();
-    return .{ .body = body, .format = detected_format };
+    return .{ .body = body, .format = detected_format, .next_link = next_link, .final_url = final_url };
 }
 
 fn isSafeHeaderName(name: []const u8) bool {
@@ -341,6 +388,100 @@ fn detectFormatFromContentType(content_type: ?[]const u8) ?InputFormat {
 fn detectFormatFromUrl(url: []const u8) ?InputFormat {
     const end = std.mem.indexOfAny(u8, url, "?#") orelse url.len;
     return InputFormat.fromExtension(url[0..end]);
+}
+
+/// Extract the `rel="next"` target from one Link header value, or null when
+/// no segment carries that relation. Malformed angle brackets or parameters
+/// are an error: a broken next link must fail loudly, never silently stop
+/// pagination partway through a source.
+pub fn parseLinkNext(header_value: []const u8) error{InvalidLink}!?[]const u8 {
+    var pos: usize = 0;
+    var saw_segment = false;
+    while (pos < header_value.len) {
+        const lt = std.mem.indexOfScalarPos(u8, header_value, pos, '<') orelse break;
+        saw_segment = true;
+        const gt = std.mem.indexOfScalarPos(u8, header_value, lt + 1, '>') orelse return error.InvalidLink;
+        const target = std.mem.trim(u8, header_value[lt + 1 .. gt], " \t");
+        if (target.len == 0) return error.InvalidLink;
+        const params_end = std.mem.indexOfScalarPos(u8, header_value, gt + 1, ',') orelse header_value.len;
+        var params = header_value[gt + 1 .. params_end];
+        while (params.len > 0) {
+            const semi = std.mem.indexOfScalar(u8, params, ';') orelse params.len;
+            const param = std.mem.trim(u8, params[0..semi], " \t");
+            params = if (semi < params.len) params[semi + 1 ..] else &.{};
+            if (param.len == 0) continue;
+            const eq = std.mem.indexOfScalar(u8, param, '=') orelse return error.InvalidLink;
+            const name = std.mem.trim(u8, param[0..eq], " \t");
+            var value = std.mem.trim(u8, param[eq + 1 ..], " \t");
+            if (value.len >= 2 and value[0] == '"' and value[value.len - 1] == '"') value = value[1 .. value.len - 1];
+            if (value.len == 0) return error.InvalidLink;
+            if (std.ascii.eqlIgnoreCase(name, "rel")) {
+                var tokens = std.mem.tokenizeAny(u8, value, " \t");
+                while (tokens.next()) |token| {
+                    if (std.ascii.eqlIgnoreCase(token, "next")) return target;
+                }
+            }
+        }
+        pos = params_end + 1;
+    }
+    if (!saw_segment and std.mem.trim(u8, header_value, " \t,").len > 0) return error.InvalidLink;
+    return null;
+}
+
+/// `scheme://authority` slice of a URL, or null when it has no authority.
+fn originOf(url: []const u8) ?[]const u8 {
+    const sep = std.mem.indexOf(u8, url, "://") orelse return null;
+    const end = std.mem.indexOfAnyPos(u8, url, sep + 3, "/?#") orelse url.len;
+    if (end == sep + 3) return null;
+    return url[0..end];
+}
+
+pub fn sameOrigin(a: []const u8, b: []const u8) bool {
+    const oa = originOf(a) orelse return false;
+    const ob = originOf(b) orelse return false;
+    return std.ascii.eqlIgnoreCase(oa, ob);
+}
+
+/// Resolve a Link target against the URL of the response that carried it.
+/// Supports absolute http(s) URLs, scheme-relative, absolute-path and
+/// relative targets. Fragments are dropped; userinfo and non-http(s)
+/// schemes are rejected. Callers must still apply sameOrigin.
+pub fn resolveNextLink(allocator: std.mem.Allocator, current_url: []const u8, next: []const u8) error{ InvalidLink, OutOfMemory }![]u8 {
+    const target = next[0 .. std.mem.indexOfScalar(u8, next, '#') orelse next.len];
+    if (target.len == 0) return error.InvalidLink;
+    if (std.mem.indexOf(u8, target, "://") != null and !isAbsoluteHttp(target)) return error.InvalidLink;
+
+    const resolved: []u8 = blk: {
+        if (std.mem.startsWith(u8, target, "//")) {
+            const sep = std.mem.indexOf(u8, current_url, "://") orelse return error.InvalidLink;
+            const scheme = current_url[0..sep];
+            if (!std.ascii.eqlIgnoreCase(scheme, "http") and !std.ascii.eqlIgnoreCase(scheme, "https")) return error.InvalidLink;
+            break :blk try std.fmt.allocPrint(allocator, "{s}:{s}", .{ scheme, target });
+        } else if (isAbsoluteHttp(target)) {
+            break :blk try allocator.dupe(u8, target);
+        } else if (std.mem.startsWith(u8, target, "/")) {
+            const origin = originOf(current_url) orelse return error.InvalidLink;
+            break :blk try std.fmt.allocPrint(allocator, "{s}{s}", .{ origin, target });
+        } else if (std.mem.startsWith(u8, target, "?")) {
+            const base_end = std.mem.indexOfAny(u8, current_url, "?#") orelse current_url.len;
+            break :blk try std.fmt.allocPrint(allocator, "{s}{s}", .{ current_url[0..base_end], target });
+        } else {
+            const origin = originOf(current_url) orelse return error.InvalidLink;
+            const base_path = current_url[origin.len..][0 .. std.mem.indexOfAny(u8, current_url[origin.len..], "?#") orelse current_url[origin.len..].len];
+            const dir_end = if (std.mem.lastIndexOfScalar(u8, base_path, '/')) |slash| slash + 1 else 1;
+            break :blk try std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ origin, base_path[0..dir_end], target });
+        }
+    };
+    errdefer allocator.free(resolved);
+
+    const uri = std.Uri.parse(resolved) catch return error.InvalidLink;
+    if ((!std.ascii.eqlIgnoreCase(uri.scheme, "http") and !std.ascii.eqlIgnoreCase(uri.scheme, "https")) or uri.host == null or uri.user != null)
+        return error.InvalidLink;
+    return resolved;
+}
+
+fn isAbsoluteHttp(target: []const u8) bool {
+    return std.ascii.startsWithIgnoreCase(target, "http://") or std.ascii.startsWithIgnoreCase(target, "https://");
 }
 
 test "HTTP header files preserve order and accept LF, CRLF, empty values, and no final newline" {
@@ -415,6 +556,59 @@ test "private host classification" {
         try std.testing.expect(isPrivateHost(host));
     for ([_][]const u8{ "8.8.8.8", "172.32.0.1", "100.128.0.1", "example.com", "2606:4700:4700::1111" }) |host|
         try std.testing.expect(!isPrivateHost(host));
+}
+
+test "Link header next extraction" {
+    try std.testing.expectEqualStrings("https://api.example.com/runs?page=2", (try parseLinkNext("<https://api.example.com/runs?page=2>; rel=\"next\", <https://api.example.com/runs?page=9>; rel=\"last\"")).?);
+    try std.testing.expectEqualStrings("/runs?page=2", (try parseLinkNext("</runs?page=2>; rel=next")).?);
+    try std.testing.expectEqualStrings("/p2", (try parseLinkNext("</p1>; rel=\"prev\", </p2>; rel=\"prev next\"")).?);
+    try std.testing.expectEqual(null, try parseLinkNext("<https://example.com/x>; rel=\"last\""));
+    try std.testing.expectEqual(null, try parseLinkNext(""));
+    try std.testing.expectError(error.InvalidLink, parseLinkNext("not-a-link"));
+    try std.testing.expectError(error.InvalidLink, parseLinkNext("<https://example.com/x"));
+    try std.testing.expectError(error.InvalidLink, parseLinkNext("<>; rel=\"next\""));
+    try std.testing.expectError(error.InvalidLink, parseLinkNext("<https://example.com/x>; rel"));
+}
+
+test "Link next resolution and same-origin check" {
+    const a = std.testing.allocator;
+    const current = "https://api.example.com/repos/x/runs?per_page=100";
+    {
+        const resolved = try resolveNextLink(a, current, "/repos/x/runs?page=2");
+        defer a.free(resolved);
+        try std.testing.expectEqualStrings("https://api.example.com/repos/x/runs?page=2", resolved);
+        try std.testing.expect(sameOrigin(current, resolved));
+    }
+    {
+        const resolved = try resolveNextLink(a, current, "runs?page=2");
+        defer a.free(resolved);
+        try std.testing.expectEqualStrings("https://api.example.com/repos/x/runs?page=2", resolved);
+    }
+    {
+        const resolved = try resolveNextLink(a, current, "//api.example.com/repos/x/runs?page=2#frag");
+        defer a.free(resolved);
+        try std.testing.expectEqualStrings("https://api.example.com/repos/x/runs?page=2", resolved);
+    }
+    {
+        const resolved = try resolveNextLink(a, current, "?page=2");
+        defer a.free(resolved);
+        try std.testing.expectEqualStrings("https://api.example.com/repos/x/runs?page=2", resolved);
+    }
+    {
+        const resolved = try resolveNextLink(a, current, "http://api.example.com/runs?page=2");
+        defer a.free(resolved);
+        try std.testing.expect(!sameOrigin(current, resolved));
+    }
+    {
+        const resolved = try resolveNextLink(a, current, "https://other.example.com/runs?page=2");
+        defer a.free(resolved);
+        try std.testing.expect(!sameOrigin(current, resolved));
+    }
+    try std.testing.expectError(error.InvalidLink, resolveNextLink(a, current, "ftp://api.example.com/x"));
+    try std.testing.expectError(error.InvalidLink, resolveNextLink(a, current, "https://user:pass@api.example.com/x"));
+    try std.testing.expectError(error.InvalidLink, resolveNextLink(a, current, "#only-fragment"));
+    try std.testing.expect(sameOrigin("https://API.example.com:443/a", "https://api.example.com:443/b"));
+    try std.testing.expect(!sameOrigin("https://api.example.com/a", "https://api.example.com:8443/b"));
 }
 
 test "proxy scheme restriction" {

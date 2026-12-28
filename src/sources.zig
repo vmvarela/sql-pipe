@@ -7,6 +7,7 @@ pub const Source = struct {
     format: ?InputFormat = null,
     headers_file: ?[]const u8 = null,
     json_path: ?[]const u8 = null,
+    pagination_link: bool = false,
 };
 
 pub const Catalog = std.StringHashMap(Source);
@@ -41,6 +42,7 @@ fn readSource(allocator: std.mem.Allocator, parser: *yaml.yaml_parser_t) Error!S
     var input_format: ?InputFormat = null;
     var headers_file: ?[]const u8 = null;
     var json_path: ?[]const u8 = null;
+    var pagination_link: ?bool = null;
     while (true) {
         const key = try next(allocator, parser);
         if (key.kind == yaml.YAML_MAPPING_END_EVENT) break;
@@ -55,12 +57,16 @@ fn readSource(allocator: std.mem.Allocator, parser: *yaml.yaml_parser_t) Error!S
             headers_file = value.value;
         } else if (std.mem.eql(u8, key.value, "json_path") and json_path == null) {
             json_path = value.value;
+        } else if (std.mem.eql(u8, key.value, "pagination") and pagination_link == null) {
+            if (!std.mem.eql(u8, value.value, "link")) return error.InvalidSourceCatalog;
+            pagination_link = true;
         } else return error.InvalidSourceCatalog;
     }
     const uri = location orelse return error.InvalidSourceCatalog;
     if (headers_file != null and !isRemote(uri)) return error.InvalidSourceCatalog;
     if (json_path != null and input_format != null and input_format != .json) return error.InvalidSourceCatalog;
-    return .{ .location = uri, .format = input_format, .headers_file = headers_file, .json_path = json_path };
+    if (pagination_link == true and (!isRemote(uri) or input_format != .json)) return error.InvalidSourceCatalog;
+    return .{ .location = uri, .format = input_format, .headers_file = headers_file, .json_path = json_path, .pagination_link = pagination_link == true };
 }
 
 pub fn tableName(allocator: std.mem.Allocator, name: []const u8) Error![]const u8 {
@@ -118,12 +124,15 @@ test "catalog maps names to local and HTTP inputs" {
         \\sales:
         \\  location: sales.csv
         \\github.release: {location: 'https://example.com/release', format: json, headers_file: secret.headers, json_path: data.items}
+        \\github.runs: {location: 'https://example.com/runs', format: json, json_path: workflow_runs, pagination: link}
     );
     defer catalog.deinit();
     try std.testing.expectEqualStrings("sales.csv", catalog.get("sales").?.location);
     try std.testing.expectEqual(InputFormat.json, catalog.get("github.release").?.format.?);
     try std.testing.expectEqualStrings("secret.headers", catalog.get("github.release").?.headers_file.?);
     try std.testing.expectEqualStrings("data.items", catalog.get("github.release").?.json_path.?);
+    try std.testing.expect(catalog.get("github.runs").?.pagination_link);
+    try std.testing.expect(!catalog.get("sales").?.pagination_link);
     try std.testing.expectEqualStrings("github_release", try tableName(allocator, "github.release"));
 }
 
@@ -138,6 +147,11 @@ test "catalog rejects ambiguous and unsupported definitions" {
         "data: {format: json}",
         "data: {location: a, format: xyz}",
         "data: {location: a, format: csv, json_path: items}",
+        "data: {location: 'https://example.com/x', format: json, pagination: cursor}",
+        "data: {location: a.csv, format: json, pagination: link}",
+        "data: {location: 'https://example.com/x', pagination: link}",
+        "data: {location: 'https://example.com/x', format: csv, pagination: link}",
+        "data: {location: 'https://example.com/x', format: json, pagination: link, pagination: link}",
         "data: {location: a, json_path: x, json_path: y}",
         "data: {location: [a, b]}",
         "data: {location: a}\ndata: {location: b}",
