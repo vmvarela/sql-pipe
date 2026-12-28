@@ -32,7 +32,11 @@ def version(tag):
 
 
 def read(url, limit=64 * 1024 * 1024):
-    with urlopen(Request(url, headers={"User-Agent": "sql-pipe-deps"}), timeout=60) as response:
+    headers = {"User-Agent": "sql-pipe-deps"}
+    token = os.environ.get("GH_TOKEN")
+    if token and urlparse(url).hostname == "api.github.com":
+        headers["Authorization"] = f"Bearer {token}"
+    with urlopen(Request(url, headers=headers), timeout=60) as response:
         if urlparse(response.url).scheme != "https":
             raise ValueError(f"non-HTTPS response: {url}")
         data = response.read(limit + 1)
