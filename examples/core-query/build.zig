@@ -9,6 +9,7 @@ pub fn build(b: *std.Build) void {
         .@"bundle-sqlite" = true,
     });
     const exe = b.addExecutable(.{
+        .use_llvm = if (optimize == .debug) null else true,
         .name = "core-query",
         .root_module = b.createModule(.{
             .root_source_file = b.path("main.zig"),
