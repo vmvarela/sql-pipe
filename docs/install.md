@@ -146,3 +146,12 @@ Binary lands at `./zig-out/bin/sql-pipe`. SQLite, libyaml and compression codecs
 
 Run `zig build unit-test -Dbundle-sqlite=true` for the unit tests. On Linux and macOS, `zig build test -Dbundle-sqlite=true` runs the unit tests and the CLI integration suites, including a local HTTP server.
 
+
+### Development builds
+
+Use `zig build -Dbundle-sqlite=true` (Debug by default) for local development.
+Zig automatically selects its native backend where supported; optimized
+ReleaseSafe, ReleaseFast and ReleaseSmall executables explicitly use LLVM.
+Use ordinary Debug builds: on Zig 0.17.1, native incremental watch can
+recompile successfully while leaving `zig-out/bin/sql-pipe` stale. The release
+optimization mode and cross-compilation targets are unchanged.

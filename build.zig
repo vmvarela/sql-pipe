@@ -3,6 +3,7 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const use_llvm: ?bool = if (optimize == .debug) null else true;
 
     // Use -Dbundle-sqlite=true to compile the pinned SQLite amalgamation instead of
     // linking the system library. Required for cross-compilation.
@@ -20,6 +21,7 @@ pub fn build(b: *std.Build) void {
     ) orelse "0.0.0-dev";
 
     const exe = b.addExecutable(.{
+        .use_llvm = use_llvm,
         .name = "sql-pipe",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
@@ -162,6 +164,7 @@ pub fn build(b: *std.Build) void {
 
     // HTTP input integration test (issue #171): server is a build-only fixture.
     const http_server = b.addExecutable(.{
+        .use_llvm = use_llvm,
         .name = "http-server",
         .root_module = b.createModule(.{
             .root_source_file = b.path("tests/http_server.zig"),
@@ -179,13 +182,13 @@ pub fn build(b: *std.Build) void {
     fixture_test_step.dependOn(b.getInstallStep());
     test_step.dependOn(fixture_test_step);
 
-    const unit_tests = b.addTest(.{ .root_module = exe.root_module });
+    const unit_tests = b.addTest(.{ .use_llvm = use_llvm, .root_module = exe.root_module });
     const run_unit_tests = b.addRunArtifact(unit_tests);
     const unit_test_step = b.step("unit-test", "Run unit tests");
     unit_test_step.dependOn(&run_unit_tests.step);
     test_step.dependOn(unit_test_step);
 
-    const core_tests = b.addTest(.{ .root_module = b.createModule(.{
+    const core_tests = b.addTest(.{ .use_llvm = use_llvm, .root_module = b.createModule(.{
         .root_source_file = b.path("tests/core.zig"),
         .target = target,
         .optimize = optimize,
@@ -204,7 +207,7 @@ pub fn build(b: *std.Build) void {
     core_http.step.dependOn(b.getInstallStep());
     test_step.dependOn(&core_http.step);
 
-    const csv_tests = b.addTest(.{ .root_module = b.createModule(.{
+    const csv_tests = b.addTest(.{ .use_llvm = use_llvm, .root_module = b.createModule(.{
         .root_source_file = b.path("src/csv.zig"),
         .target = target,
         .optimize = optimize,
