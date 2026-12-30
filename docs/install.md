@@ -152,12 +152,6 @@ Run `zig build unit-test -Dbundle-sqlite=true` for the unit tests. On Linux and 
 Use `zig build -Dbundle-sqlite=true` (Debug by default) for local development.
 Zig automatically selects its native backend where supported; optimized
 ReleaseSafe, ReleaseFast and ReleaseSmall executables explicitly use LLVM.
-On supported Linux x86-64 setups, try a persistent incremental build:
-
-```sh
-zig build -Dbundle-sqlite=true -Doptimize=Debug -fincremental --watch
-```
-
-Incremental support varies by host and target. On macOS, Windows or ARM64,
-use the normal Debug build if watch/incremental is unsupported. The release
+Use ordinary Debug builds: on Zig 0.17.1, native incremental watch can
+recompile successfully while leaving `zig-out/bin/sql-pipe` stale. The release
 optimization mode and cross-compilation targets are unchanged.
