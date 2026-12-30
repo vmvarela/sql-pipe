@@ -36,6 +36,9 @@ Pre-built binaries for Linux, macOS and Windows are on the [Releases page](https
 
 ## Usage
 
+For coding agents, `sql-pipe --skill` prints the bundled [Agent Skill](skills/sql-pipe/SKILL.md) offline.
+For automatic discovery, install it with `npx skills add vmvarela/sql-pipe` or save the output as `SKILL.md` in your agent's skill directory.
+
 Input comes from stdin, files or HTTP URLs. For CSV and TSV, the first row is the header and defines the schema. By default, results are formatted as a table in an interactive terminal and as CSV when piped or redirected.
 
 ### Named sources

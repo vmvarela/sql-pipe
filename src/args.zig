@@ -156,6 +156,7 @@ pub const ArgsResult = union(enum) {
     parsed: ParsedArgs,
     repl: ParsedArgs,
     help,
+    skill,
     version,
     inspect: InspectArgs,
     completions: CompletionsShell,
@@ -276,6 +277,7 @@ pub fn printUsage(writer: *std.Io.Writer) !void {
         \\  -p, --param NAME=VAL         Bind SQL named parameter :NAME as TEXT (repeatable)
         \\  -f, --file <file>            Read SQL query from file instead of command line
         \\  --completions <shell>        Generate shell completion script (bash, zsh, fish)
+        \\  --skill                      Print the bundled agent skill (Markdown) and exit
         \\  -h, --help                   Show this help message and exit
         \\  -V, --version                Show version and exit
         \\
@@ -523,6 +525,8 @@ pub fn parseArgsWithSources(allocator: std.mem.Allocator, args: []const [:0]cons
             body_size_set = true;
         } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
             return .help;
+        } else if (std.mem.eql(u8, arg, "--skill")) {
+            return .skill;
         } else if (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-V")) {
             return .version;
         } else if (std.mem.eql(u8, arg, "--tsv")) {
@@ -702,6 +706,16 @@ fn tableKey(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
 fn tableNameFromPath(path: []const u8) []const u8 {
     const stem = std.fs.path.stem(InputFormat.stripGzExtension(path));
     return if (stem.len == 0) std.fs.path.stem(path) else stem;
+}
+
+test "--skill is a meta option; skill remains a positional file name" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    try std.testing.expect((try parseArgs(allocator, &.{ "sql-pipe", "--skill" })) == .skill);
+    const parsed = (try parseArgs(allocator, &.{ "sql-pipe", "skill", "SELECT * FROM skill" })).parsed;
+    try std.testing.expectEqualStrings("skill", parsed.files[0].path);
+    try std.testing.expectEqualStrings("SELECT * FROM skill", parsed.query);
 }
 
 test "URL query parameters stay in the URL and options belong to the preceding source" {
