@@ -160,6 +160,7 @@ pub fn main(init: std.process.Init.Minimal) void {
 
     var parsed = switch (args_result) {
         .help => return args_mod.printUsage(stderr_writer) catch |err| std.log.err("failed to write usage: {}", .{err}),
+        .skill => return stdout_writer.writeAll(@embedFile("agent_skill")) catch |err| std.log.err("failed to write skill: {}", .{err}),
         .version => return stderr_writer.print("sql-pipe {s}\n", .{build_options.version}) catch |err| std.log.err("failed to write version: {}", .{err}),
         .completions => |shell| return completions_mod.generateCompletions(shell, stdout_writer) catch |err|
             std.log.err("failed to write completions: {}", .{err}),

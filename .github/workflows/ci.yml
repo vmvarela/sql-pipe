@@ -44,6 +44,14 @@ jobs:
       - name: Build
         run: zig build -Dbundle-sqlite=true -Doptimize=ReleaseSafe
 
+      - name: Embedded agent skill
+        shell: bash
+        run: |
+          bin=./zig-out/bin/sql-pipe
+          if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
+          "$bin" --skill > skill-output.md
+          cmp skill-output.md skills/sql-pipe/SKILL.md
+
       - name: Test PyPI wheel installation
         uses: vmvarela/package-distribution/.github/actions/smoke-wheel@186e110155aad9ff89b442a7ba6b241a8b9eb582
         with:

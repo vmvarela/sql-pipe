@@ -27,6 +27,24 @@ run_case 'test_help' <<'SQL_PIPE_CASE_TEST_HELP'
 ./zig-out/bin/sql-pipe --help 2>&1 >/dev/null | grep -q 'Usage: sql-pipe'
 SQL_PIPE_CASE_TEST_HELP
 
+# The embedded skill must be the same installable Markdown file.
+run_case 'test_skill' <<'SQL_PIPE_CASE_TEST_SKILL'
+set -euo pipefail
+./zig-out/bin/sql-pipe --skill | diff - skills/sql-pipe/SKILL.md
+test -z "$(./zig-out/bin/sql-pipe --skill 2>&1 >/dev/null)"
+help=$(./zig-out/bin/sql-pipe --help 2>&1)
+grep -q -- '--skill' <<<"$help"
+printf 'unused\n' | ./zig-out/bin/sql-pipe --skill | diff - skills/sql-pipe/SKILL.md
+SQL_PIPE_CASE_TEST_SKILL
+
+run_case 'test_skill_examples' <<'SQL_PIPE_CASE_TEST_SKILL_EXAMPLES'
+set -euo pipefail
+printf 'name,age\nAlice,30\nBob,25\n' | ./zig-out/bin/sql-pipe --inspect columns | diff - <(printf 'name\nage\n')
+printf 'name,age\nAlice,30\nBob,25\n' | ./zig-out/bin/sql-pipe 'SELECT name FROM t WHERE age > 27' | diff - <(printf 'Alice\n')
+printf '[{"name":"Alice","score":95},{"name":"Bob","score":72}]\n' | ./zig-out/bin/sql-pipe -I json 'SELECT COUNT(*) FROM t WHERE score > 80' | diff - <(printf '1\n')
+./zig-out/bin/sql-pipe --no-stdin tests/fixtures/orders.csv tests/fixtures/customers.csv 'SELECT c.name, SUM(o.amount) FROM orders o JOIN customers c ON o.customer_id = c.id GROUP BY c.name ORDER BY c.name' | diff - <(printf 'Alice,395.0\nBob,380.5\nCarol,195.25\n')
+SQL_PIPE_CASE_TEST_SKILL_EXAMPLES
+
 # Integration test 5: --version flag prints version to stderr and exits 0
 run_case 'test_version' <<'SQL_PIPE_CASE_TEST_VERSION'
 ./zig-out/bin/sql-pipe --version 2>&1 >/dev/null | grep -q 'sql-pipe'
